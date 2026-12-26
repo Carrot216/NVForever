@@ -88,8 +88,10 @@ struct BridgeQueues {
     control_block_actions: Vec<Phase2b1Action>,
     /// `player-barrier` (#8670) and scope ends.
     player_wall_actions: Vec<Phase2b1Action>,
-    /// `player-weapons.swap-to` (#8671): the items, in order.
+    /// `player-weapons.swap-to` (#8671): each mod's last item since the last frame.
     weapon_swaps: Vec<(OwnerScope, u32)>,
+    /// Whose `ai-pursuit` ring each actor keeps, to end it with its mod.
+    approach_owners: std::collections::BTreeMap<u32, OwnerScope>,
 }
 
 /// Shared bridge connecting `fnv_codemod::Host` to `codemod_hud`,
@@ -245,7 +247,12 @@ impl Phase2b1Host for Phase2b1Bridge {
                 Phase2b1Command::PlayViewMotion { .. } | Phase2b1Command::StopViewMotions { .. } => {
                     q.view_motion_actions.push(Phase2b1Action::Command(cmd));
                 }
-                Phase2b1Command::SetAiApproach { actor, ring, .. } => {
+                Phase2b1Command::SetAiApproach { owner, actor, ring } => {
+                    if ring > 0.0 {
+                        q.approach_owners.insert(actor, owner);
+                    } else {
+                        q.approach_owners.remove(&actor);
+                    }
                     q.ai_approaches.push((actor, ring));
                 }
                 Phase2b1Command::SetControlBlocked { .. } => {
@@ -255,6 +262,7 @@ impl Phase2b1Host for Phase2b1Bridge {
                     q.player_wall_actions.push(Phase2b1Action::Command(cmd));
                 }
                 Phase2b1Command::SwapWeapon { owner, item } => {
+                    q.weapon_swaps.retain(|(o, _)| *o != owner);
                     q.weapon_swaps.push((owner, item));
                 }
                 other => {
@@ -264,6 +272,12 @@ impl Phase2b1Host for Phase2b1Bridge {
             Phase2b1Action::Scope(event) => {
                 if let fnv_codemod::ScopeEvent::OwnerRetired { owner, .. } = &event {
                     q.melee_retired.push(owner.clone());
+                    q.weapon_swaps.retain(|(o, _)| o != owner);
+                    let kept: Vec<u32> = q.approach_owners.iter().filter(|(_, o)| *o == owner).map(|(a, _)| *a).collect();
+                    for actor in kept {
+                        q.approach_owners.remove(&actor);
+                        q.ai_approaches.push((actor, 0.0));
+                    }
                 }
                 q.hud_actions.push(Phase2b1Action::Scope(event.clone()));
                 q.view_motion_actions.push(Phase2b1Action::Scope(event.clone()));
@@ -314,6 +328,31 @@ impl Plugin for CodemodPhase2b1Plugin {
 mod tests {
     use super::*;
     use bevy::camera::CameraProjection;
+
+    /// A mod's end takes its `ai-pursuit` rings off and its swaps back, not another
+    /// mod's; of several swaps in one frame the mod's last counts.
+    #[test]
+    fn a_mods_rings_and_swaps_go_with_it() {
+        use fnv_codemod::modifiers::{InstanceGeneration, SessionEpoch, TierKind};
+        use fnv_codemod::RetireReason;
+        let bridge = Phase2b1Bridge::default();
+        let owner = |id: &str| OwnerScope::new(SessionEpoch(1), id.to_string(), InstanceGeneration(1), TierKind::Gameplay);
+        let command = |c| bridge.apply_action(Phase2b1Action::Command(c));
+        let ring = |id: &str, actor: u32, ring: f32| command(Phase2b1Command::SetAiApproach { owner: owner(id), actor, ring });
+        let retire = |id: &str| bridge.apply_action(Phase2b1Action::Scope(fnv_codemod::ScopeEvent::OwnerRetired { owner: owner(id), reason: RetireReason::Unload, targets: Vec::new(), released: Vec::new() }));
+        ring("a", 1, 100.0);
+        ring("a", 2, 100.0);
+        ring("a", 2, 0.0);
+        ring("a", 3, 100.0);
+        ring("b", 3, 50.0);
+        for (id, item) in [("a", 7), ("b", 8), ("b", 9)] {
+            command(Phase2b1Command::SwapWeapon { owner: owner(id), item });
+        }
+        bridge.drain_ai_approaches();
+        retire("a");
+        assert_eq!(bridge.drain_ai_approaches(), [(1, 0.0)], "only the ring the mod still had");
+        assert_eq!(bridge.drain_weapon_swaps(), [(owner("b"), 9)]);
+    }
 
     /// `player-melee.strike` (#8651) requests reach combat through the bridge, at most
     /// `MAX_MELEE_STRIKES_PER_STEP` from each mod per step.

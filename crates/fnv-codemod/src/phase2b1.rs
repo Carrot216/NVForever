@@ -55,6 +55,9 @@ pub const MAX_MELEE_STRIKE_DAMAGE: f32 = 10_000.0;
 pub const MAX_MELEE_STRIKE_REACH: f32 = 1_000.0;
 /// Most `player-melee.strike` calls one mod may queue between two combat steps [design].
 pub const MAX_MELEE_STRIKES_PER_STEP: usize = 4;
+/// Most `player-melee.strike` blows of one mod that wait on their `delay` at a time, so
+/// that they cannot be saved up to land together [design].
+pub const MAX_MELEE_STRIKES_WAITING: usize = 16;
 /// Longest wait a `player-melee.strike` may ask for before its blow lands, seconds [design].
 pub const MAX_MELEE_STRIKE_DELAY: f32 = 2.0;
 /// `viewmodel.play-motion` limits [design]: keys, the last key's time (s), how far the

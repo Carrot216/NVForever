@@ -478,6 +478,7 @@ impl refs::Host for Data {
 
 impl super::v031::actor_query::Host for Data {
     async fn get_position(&mut self, r: u32) -> HostResult<GuestResult<types::Vec3>> {
+        let r = self.live_ref(r);
         Ok(self.inspect(move |g| {
             actor(g, r)?;
             Ok(vec3(ref_pose(g, r)?.1))
@@ -485,6 +486,7 @@ impl super::v031::actor_query::Host for Data {
     }
 
     async fn get_heading(&mut self, r: u32) -> HostResult<GuestResult<f32>> {
+        let r = self.live_ref(r);
         Ok(self.inspect(move |g| {
             actor(g, r)?;
             Ok(ref_pose(g, r)?.2[2].to_degrees().rem_euclid(360.0))
@@ -492,6 +494,7 @@ impl super::v031::actor_query::Host for Data {
     }
 
     async fn get_equipped_weapon(&mut self, r: u32) -> HostResult<GuestResult<Option<u32>>> {
+        let r = self.live_ref(r);
         Ok(self.inspect(move |g| {
             let id = actor(g, r)?;
             Ok(g.world.inspect_inventory(id).ok().and_then(|inv| {

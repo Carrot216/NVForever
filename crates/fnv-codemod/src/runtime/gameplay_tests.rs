@@ -1109,6 +1109,11 @@ fn gameplay_calls_take_spawned_reference_ids() {
     .unwrap();
     assert_eq!(run!(refs::Host::position(data, PLAYER)).unwrap().y, 30.0);
     assert_eq!(run!(refs::Host::base(data, ALIAS)).unwrap(), ACTOR);
+    // 0.3.1's actor-query.
+    use super::v031::actor_query;
+    assert_eq!(run!(actor_query::Host::get_position(data, ALIAS)).unwrap().y, 30.0);
+    assert!(run!(actor_query::Host::get_heading(data, ALIAS)).is_ok());
+    assert!(run!(actor_query::Host::get_equipped_weapon(data, ALIAS)).is_ok());
     // actors and inventory.
     assert!(!run!(actors::Host::is_dead(data, ALIAS)));
     assert_eq!(run!(actors::Host::level(data, ALIAS)).unwrap(), 1);

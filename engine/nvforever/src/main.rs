@@ -1712,9 +1712,7 @@ fn register_codemod_asset_consumers(app: &mut App) {
             )
                 .chain()
                 .after(codemod_devtools::CodemodHotReloadEvictSet),
-            (codemod_content::drive_codemod_content, codemod_content::apply_codemod_approaches)
-                .chain()
-                .after(codemod_devtools::CodemodHotReloadEvictSet),
+            codemod_content::drive_codemod_content.after(codemod_devtools::CodemodHotReloadEvictSet),
             codemod_vehicles::drive_vehicles.after(codemod_devtools::CodemodHotReloadEvictSet),
         )
             .after(nvf_play::PlaySet::Scripts)
@@ -1722,9 +1720,14 @@ fn register_codemod_asset_consumers(app: &mut App) {
     )
     .add_systems(
         Update,
-        codemod_viewmodel::drive_codemod_view_motions
-            .before(nvf_play::player::BodySet)
-            .run_if(nvf_play::codemods::host_active),
+        (
+            codemod_viewmodel::drive_codemod_view_motions.before(nvf_play::player::BodySet),
+            codemod_content::apply_codemod_approaches
+                .after(nvf_play::PlaySet::Scripts)
+                .after(codemod_content::drive_codemod_content),
+        )
+            // These two keep something of a mod's: they run once more when the last is gone.
+            .distributive_run_if(nvf_play::codemods::host_active_or_ending),
     );
 }
 
