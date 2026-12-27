@@ -799,6 +799,10 @@ mod tests {
         assert_eq!(s.update(0.25, 0.0, true, 1.0 / 60.0), p);
         // The rig moving again takes over.
         assert_eq!(s.update(0.6, 300.0, true, 1.0 / 60.0), 0.6);
+        // #10249: the rig's phase of the frame before a pause arrives in the pause's first
+        // frame; the stride holds there too, and takes it up after.
+        assert_eq!(s.update(0.63, 300.0, true, 0.0), 0.6);
+        assert_eq!(s.update(0.63, 300.0, true, 1.0 / 60.0), 0.63);
     }
 
     #[test]
@@ -846,6 +850,20 @@ mod tests {
             }
         }
         (hi - lo, z.windows(3).filter(|w| w[1] < w[0] && w[1] <= w[2]).count())
+    }
+
+    #[test]
+    fn a_paused_draw_goes_on_as_if_it_had_not_been_paused() {
+        // #10249: the hand's speed on its way up is kept through frames of no time. Taken as
+        // 0 there, the first frame after a pause read as a sudden start and jolted the gun.
+        let i = |k: usize| SwayInput { drawn: (k as f32 / 30.0).min(1.0), heft: 1.5, ..input(0.0, Vec2::ZERO, 0.0) };
+        let (mut a, mut b) = (ViewSway::default(), ViewSway::default());
+        for k in 0..60 {
+            if k == 15 {
+                b.update(SwayInput { dt: 0.0, ..i(14) });
+            }
+            assert_eq!(a.update(i(k)), b.update(i(k)), "frame {k}");
+        }
     }
 
     #[test]
