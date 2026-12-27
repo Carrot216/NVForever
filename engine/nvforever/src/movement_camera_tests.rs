@@ -642,6 +642,9 @@ fn the_pause_menu_moves_neither_the_view_nor_the_arms() {
                         let apart = view_apart(before, view_and_arms(&f));
                         assert!(apart < 1e-3, "{what}: pause {pause}, its frame {frame} moved the view or the arms by {apart}");
                     }
+                    // What the log says of it as the menu closes.
+                    let held = f.app.world().resource::<PlayerBody>().motion.pause_held.expect("the pause is watched");
+                    assert!(held.moved.iter().all(|m| *m < 1e-3), "{what}: {}", held.line());
                     for _ in 0..3 {
                         live(&mut f);
                     }
@@ -676,4 +679,19 @@ fn after_the_pause_menu_the_arms_go_on_as_if_it_had_not_opened() {
         let apart = view_apart(view_and_arms(&paused), view_and_arms(&unpaused));
         assert!(apart < 1e-3, "frame {k}: {apart} apart from the game never paused");
     }
+}
+
+#[test]
+fn the_pause_line_says_how_far_the_picture_moved() {
+    let from = FirstPersonSeen { eye: Vec3::ZERO, view: Quat::IDENTITY, hand: (Vec3::ZERO, Quat::IDENTITY), fov: 1.0 };
+    let mut held = PauseHeld { from, moved: [0.0; 5] };
+    held.see(from);
+    assert_eq!(held.moved, [0.0; 5]);
+    held.see(FirstPersonSeen { eye: Vec3::X * 0.5, view: Quat::from_rotation_z(0.1), hand: (Vec3::Y * 0.25, -Quat::from_rotation_x(0.2)), fov: 1.1 });
+    // The most is kept once it is back.
+    held.see(from);
+    assert_eq!(
+        held.line(),
+        "player view: the pause menu moved the view by 0.500 units and 5.730 degrees, the arms by 0.250 units and 11.459 degrees, the field of view by 5.730 degrees"
+    );
 }
