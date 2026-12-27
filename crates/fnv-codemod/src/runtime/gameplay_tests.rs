@@ -1080,6 +1080,10 @@ fn gameplay_calls_take_spawned_reference_ids() {
     const ALIAS: u32 = 0xFF80_0001;
     let fixture_game = WorldFixture::new();
     let mut game = fixture_game.game();
+    // Something in the live reference's cell for `refs-near` to find.
+    let cell = Some(FormId(0x00C0_0001));
+    game.world.get(FormId(PLAYER)).unwrap().cell = cell;
+    let item = game.world.place(FormId(ITEM), cell, [0.0; 3], [0.0; 3], 1).unwrap();
     let mut host = host();
     host.set_phase2c_host(std::sync::Arc::new(AliasHost {
         alias: ALIAS,
@@ -1137,4 +1141,12 @@ fn gameplay_calls_take_spawned_reference_ids() {
     ))
     .unwrap();
     assert!(matches!(distance, types::Value::Number(d) if d == 0.0), "{distance:?}");
+    // 0.4's actor-control and world-read.
+    use super::v04::{actor_control_v04, world_read_v04};
+    data.api = crate::ApiVersion::V04;
+    let still = types::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+    assert!(run!(actor_control_v04::Host::knock_down(data, ALIAS, still)).is_ok());
+    assert!(run!(actor_control_v04::Host::set_held_down(data, ALIAS, true)).is_ok());
+    let near = run!(world_read_v04::Host::refs_near(data, ALIAS, 1000.0, Vec::new(), 8)).unwrap();
+    assert_eq!(near, [item.0]);
 }

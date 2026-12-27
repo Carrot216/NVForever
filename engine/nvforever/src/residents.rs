@@ -1754,6 +1754,9 @@ struct Core {
     carried_off: HashSet<u32>,
     /// Of those, the ones whose AI has somewhere to go: they break out of the idle.
     breaking: HashSet<u32>,
+    /// The actors put somewhere else since the last frame ([`Core::take_moved`]), for
+    /// `idles::IdleHolds::moved`.
+    put_elsewhere: HashSet<u32>,
     /// How far their attack clips carry actors this frame (`attack_anims::AttackTravel`,
     /// game x, y): their characters move them ([`Core::carry`]).
     travel: HashMap<u32, [f32; 2]>,
@@ -2370,6 +2373,7 @@ impl Residents {
             drawing: HashSet::new(),
             carried_off: HashSet::new(),
             breaking: HashSet::new(),
+            put_elsewhere: HashSet::new(),
             travel: HashMap::new(),
             mod_carried: HashSet::new(),
             mod_carried_last: HashSet::new(),
@@ -3235,6 +3239,7 @@ impl Core {
             if !ours && !is_actor(refs, id) {
                 continue;
             }
+            self.put_elsewhere.insert(id.0);
             if let Some(run) = self.knocks.get_mut(&id.0) {
                 run.moved = true;
             }
@@ -4849,7 +4854,7 @@ impl Core {
             let extra = game.extra.get(&r.actor);
             let fallen = extra.is_some_and(|e| e.fallen());
             r.wants = agent.using.filter(|_| agent.activity == Activity::There && !self.scripted.contains_key(&r.actor.0) && !fallen).map(|f| f.0);
-            r.seat = seat_out_cold(r.seat, r.wants, extra.is_some_and(|e| e.unconscious));
+            r.seat = seat_out_cold(r.seat, r.wants, extra.is_some_and(|e| e.set_unconscious()));
             if agent.restarts != r.restarts {
                 r.restarts = agent.restarts;
                 r.restart = true;
@@ -5509,12 +5514,14 @@ pub fn drive(
     match idle_holds {
         Some(mut h) => {
             h.breaking = std::mem::take(&mut res.core.breaking);
+            h.moved = std::mem::take(&mut res.core.put_elsewhere);
             res.core.posed = h.held.clone();
             res.core.carried_off = h.carried_off.clone();
         }
         None => {
             res.core.posed.clear();
             res.core.carried_off.clear();
+            res.core.put_elsewhere.clear();
         }
     }
     // The game state: this module's, or the game being played (once its data is in).
@@ -7306,6 +7313,29 @@ pub(crate) mod tests {
         assert_eq!(residents.core.list.len(), 1);
     }
 
+    /// An actor a script moved is told to `idles.rs`, which lets its package's end idle go
+    /// (#9506); once, and nobody else.
+    #[test]
+    fn who_a_script_moved_is_told_for_its_end_idle() {
+        use super::{Clock, Residents};
+        use crate::outfits::tests::{actor_forms, empty_world_data, game, OTHER};
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(actor_forms(vec![])));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut world = fnv_sim::World::new(forms, refs, Default::default());
+        let place = |w: &mut fnv_sim::World<'static>| w.place(OTHER, Some(FormId(0x500)), [0.0; 3], [0.0; 3], 1).unwrap();
+        let (moved, stays) = (place(&mut world), place(&mut world));
+        let mut g = game(world);
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
+        for a in [moved, stays] {
+            residents.core.ai.add(&g, a).unwrap();
+        }
+        g.teleported.insert(moved);
+        residents.core.take_moved(&mut g, false, &Default::default(), None);
+        assert_eq!(std::mem::take(&mut residents.core.put_elsewhere), HashSet::from([moved.0]));
+        residents.core.take_moved(&mut g, false, &Default::default(), None);
+        assert!(residents.core.put_elsewhere.is_empty());
+    }
+
     fn placed_ref(id: FormId, sig: [u8; 4], base: FormId, cell: FormId, persistent: bool, teleport: Option<fnv_sim::refs::Teleport>) -> fnv_sim::refs::PlacedRef {
         fnv_sim::refs::PlacedRef {
             id,
@@ -7753,7 +7783,7 @@ pub(crate) mod tests {
             Some((tp.door.0, tp.pos, tp.rot[2], space))
         });
         graph.place_doors(|door| refs.get(FormId(door)).map(|p| p.pos));
-        let mut nav = NavState::build(&empty_world_data(), &[], 100.0, false, false, false).unwrap();
+        let mut nav = NavState::build(&empty_world_data(), None, &[], 100.0, false, false, false).unwrap();
         nav.graph = graph.into();
 
         let mut streamer = Streamer {
