@@ -328,7 +328,7 @@ local function build_map()
         end
         local cx, cy = sx / #d.tiles, sy / #d.tiles
         rec.center = { cx, cy }
-        -- The barricade's panel lies 107 units along its -x; across the doorway.
+        -- The barricade's panel lies along its -x (README.md): 107 units puts it across the doorway.
         local bdeg = d.axis == "x" and 0 or 90
         local ox, oy = turn(-107, 0, bdeg)
         local r = spawn(base.barricade, cx - ox, cy - oy, 0, v3(0, 0, bdeg * RAD))
@@ -378,7 +378,7 @@ local function build_map()
         local d = SIDE[wb.side]
         local deg = SIDE_DEG[wb.side]
         local depth = Layout.WALL_DEPTH
-        -- A weapon model lies flat with its length along x: turned with the wall it lies
+        -- A weapon model lies flat with its length along x (README.md): turned with the wall it lies
         -- along it, and rolled a quarter turn about its length it hangs side on.
         local roll = (d[1] == 0) and v3(math.pi / 2, 0, deg * RAD) or v3(0, math.pi / 2, deg * RAD)
         local r = spawn(weapon.show, cx + d[1] * depth, cy + d[2] * depth, Layout.WALL_HEIGHT, roll)
@@ -393,7 +393,7 @@ local function build_map()
         if lamp then
             table.insert(S.lights, lamp)
         end
-        S.wallbuys[wb.key] = { def = wb, weapon = weapon, at = { cx + d[1] * 60, cy + d[2] * 60 } }
+        S.wallbuys[wb.key] = { def = wb, at = { cx + d[1] * 60, cy + d[2] * 60 } }
     end
     -- Lights: one warm lamp a room.
     for _, room in Layout.rooms do
@@ -657,6 +657,11 @@ local function weapon_form(wkey)
     return form(Layout.weapons[wkey].weap)
 end
 
+-- What the HUD calls a weapon.
+local function weapon_name(wkey)
+    return Layout.weapons[wkey].label
+end
+
 -- What a run gives: every weapon and round it adds is noted, so that the end of the run
 -- takes back that and nothing of the player's own. `given.weapons[key]` is set for a
 -- weapon the player did not carry before; `given.ammo[form]` has the count carried
@@ -771,7 +776,7 @@ local function give_weapon(wkey, equip)
     if i > Layout.LOADOUT then
         i = S.hand
         table.insert(S.drops, { key = S.slots[i], form = weapon_form(S.slots[i]), clock = 0 })
-        log.info("bunker-rounds: " .. w.name .. " replaces the " .. Layout.weapons[S.slots[i]].name)
+        log.info("bunker-rounds: " .. wkey .. " replaces " .. S.slots[i])
     end
     S.slots[i] = wkey
     if not has(weap) then
@@ -884,7 +889,7 @@ local function nearest_use()
         if c.state == "ready" then
             label = string.format("Press E for a random weapon [%d]", Layout.CRATE_COST)
         elseif c.state == "offer" then
-            label = "Press E to take the " .. Layout.weapons[c.offer].name
+            label = "Press E to take the " .. weapon_name(c.offer)
         end
         if label then
             consider(dist2(px, py, c.at[1], c.at[2]), { key = "crate", kind = "crate", label = label })
@@ -893,8 +898,8 @@ local function nearest_use()
     if best and best.wallbuy then
         local wb = best.wallbuy
         best.label = in_loadout(wb.def.weapon)
-            and string.format("Press E for %s ammo [%d]", wb.weapon.name, math.floor(wb.def.price / 2))
-            or string.format("Press E to buy the %s [%d]", wb.weapon.name, wb.def.price)
+            and string.format("Press E for %s ammo [%d]", weapon_name(wb.def.weapon), math.floor(wb.def.price / 2))
+            or string.format("Press E to buy the %s [%d]", weapon_name(wb.def.weapon), wb.def.price)
     end
     return best
 end
@@ -931,7 +936,7 @@ local function use(kind, key, held_dt)
         local cost = owned and math.floor(wb.def.price / 2) or wb.def.price
         if spend(cost) then
             give_weapon(wb.def.weapon, not owned)
-            log.info("bunker-rounds: bought " .. (owned and "ammo for " or "") .. wb.weapon.name)
+            log.info("bunker-rounds: bought " .. (owned and "ammo for " or "") .. wb.def.weapon)
         end
     elseif kind == "window" then
         local win = S.windows[key]
@@ -960,7 +965,7 @@ local function use(kind, key, held_dt)
             log.info("bunker-rounds: the crate spins")
         elseif c.state == "offer" then
             give_weapon(c.offer, true)
-            log.info("bunker-rounds: took the " .. Layout.weapons[c.offer].name .. " from the crate")
+            log.info("bunker-rounds: took the " .. c.offer .. " from the crate")
             crate_show(nil)
             c.state = "ready"
         end
@@ -992,7 +997,7 @@ local function crate_step(dt)
                 crate_show(c.offer)
                 c.state = "offer"
                 c.clock = 0
-                log.info("bunker-rounds: the crate offers the " .. Layout.weapons[c.offer].name)
+                log.info("bunker-rounds: the crate offers the " .. c.offer)
             end
         end
     elseif c.state == "offer" and c.clock > 12 then

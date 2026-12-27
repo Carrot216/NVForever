@@ -83,6 +83,8 @@ stand.
     planks the mod releases one by one. Each window also has a wall only the player is
     stopped by (`player_barrier.set_wall`), which stands in the bunker alone. A dead zombie's inventory is emptied
     (`inventory.items`, `inventory.remove`).
+  - The HUD calls weapons by the mod's own labels (`layout.luau`), so a renamed weapon
+    keeps its label here. API 0.3.1 cannot read a form's name; 0.4 can (`forms.name`).
   - The loadout swaps with `player_weapons.swap_to` (the hotkeys' own holster and draw).
     `input.set_control_blocked` holds Menu Mode and the hotkeys shut while a run is on.
   - What a run adds is noted in the mod's `storage`, and only that is taken back.
@@ -99,6 +101,28 @@ stand.
     `layout.luau`: `BASH_RIFLE`, `BASH_PISTOL`), and asks the engine for one blow of the
     player's own melee swing timed to its peak (`combat.melee_strike` with `delay`), with
     a swing sound and a camera kick on impact.
+
+### The room pieces
+
+Which sides of the five Utility kit pieces in `layout.luau` are walls, with the piece at
+angle 0 and at head height [observed: `fnvtool nif decode` of the five Utility room models
+in FalloutNV.esm's archives, 2026-12-27]:
+
+| Piece | Walls on | Open to |
+|---|---|---|
+| `UtlRmMid01` | none | every side |
+| `UtlRmWall01` | +y | the others |
+| `UtlRmCorIn01` | +y and -x | +x and -y |
+| `UtlRmAlcove01` | +y, +x and -x | -y |
+| `UtlRmToRm01` | +x and -x | along y |
+
+Angles turn clockwise seen from above, as every placed reference's do
+([world.md §4](../../../docs/spec-notes/world.md#4-reference-rotation-convention)).
+
+The mod's offsets and turns also take these for granted, not yet checked against the models
+[hypothesis]: the pieces fit a 256-unit grid; the alcove and the room-to-room piece are
+narrower than a room's open edge; the middle of a plain wall piece is recessed; a
+barricade's panel lies along its -x; a weapon's first-person model lies along x.
 
 Engine fixes made for it:
 

@@ -34,7 +34,7 @@ end
 
 function on_init()
     init()
-    -- The player brings a Varmint Rifle and 7 of its rounds, and has a companion.
+    -- The player brings the wall weapon `varmint` and 7 of its rounds, and has a companion.
     inventory.add(P, weapon("varmint"), 1)
     inventory.add(P, ammo("varmint"), 7)
     local friend = 0x1234

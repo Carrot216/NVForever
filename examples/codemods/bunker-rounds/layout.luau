@@ -24,10 +24,8 @@ Layout = {}
 
 Layout.TILE = 256
 
--- Utility kit pieces. At angle 0 a Wall piece has its wall on +y, a corner on -x and +y,
--- an alcove walls on +y and both x sides (open to -y), a room-to-room piece walls on both
--- x sides (open along y). Angles turn clockwise seen from above, as placed references do
--- in the game's own interiors (RocketLabBasement uses the same pieces this way).
+-- Utility kit pieces. Which sides of each are walls, and which way angles turn:
+-- README.md, "The room pieces".
 Layout.pieces = {
     mid = { "UtlRmMid01", 0x2EB85 },
     wall = { "UtlRmWall01", 0x2EB86 },
@@ -74,37 +72,40 @@ Layout.BOARDS = 5
 -- Weapons: the weapon, its first ammo, and the first-person model static that shows it
 -- on a wall or above the crate (the weapon record's WNAM). `rounds` is this mod's own
 -- choice: the ammo that comes with the weapon, with each ammo purchase and with Full Ammo.
+-- `label` is this mod's own wording for the HUD, not the record's name: API 0.3.1 has no
+-- call that reads a form's name (`forms.name` came with 0.4).
 Layout.weapons = {
-    pistol9 = { name = "9mm Pistol", weap = { "WeapNV9mmPistol", 0xE3778 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xE7653, rounds = 80, hand = "one" },
-    varmint = { name = "Varmint Rifle", weap = { "WeapNVVarmintRifle", 0x7EA24 }, ammo = { "Ammo556mm", 0x4240 }, show = 0xDA122, rounds = 40 },
-    caravan = { name = "Caravan Shotgun", weap = { "WeapNVCaravanShotgun", 0xCD53A }, ammo = { nil, 0xE86F2 }, show = 0xE490B, rounds = 40 },
-    smg9 = { name = "9mm Submachine Gun", weap = { "WeapNV9mmSubmachineGun", 0x8F217 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xEA620, rounds = 180 },
-    service = { name = "Service Rifle", weap = { "WeapNVServiceRifle", 0xE9C3B }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD0B, rounds = 120 },
-    trail = { name = "Trail Carbine", weap = { "WeapNVTrailCarbine", 0xCD539 }, ammo = { nil, 0x2937E }, show = 0xD7754, rounds = 60 },
-    hunting = { name = "Hunting Shotgun", weap = { "WeapNVHuntingShotgun", 0x8ED0B }, ammo = { nil, 0x8ECF5 }, show = 0xE712D, rounds = 40 },
-    carbine = { name = "Assault Carbine", weap = { "WeapNVAssaultCarbine", 0x8F21E }, ammo = { "Ammo5mm", 0x6B53D }, show = 0x10FD0D, rounds = 160 },
-    marksman = { name = "Marksman Carbine", weap = { "WeapNVMarksmanCarbine", 0x106FEA }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD10, rounds = 100 },
-    riot = { name = "Riot Shotgun", weap = { "WeapNVRiotShotgun", 0x8ED0A }, ammo = { nil, 0x8ECF5 }, show = 0x147619, rounds = 60 },
-    lmg = { name = "Light Machine Gun", weap = { "WeapNVLightMachineGun", 0x906DF }, ammo = { "Ammo556mm", 0x4240 }, show = 0x14443D, rounds = 300 },
-    minigun = { name = "Minigun", weap = { "WeapMinigun", 0x433F }, ammo = { "Ammo5mm", 0x6B53D }, show = 0xA1ABE, rounds = 500 },
-    plasma = { name = "Plasma Rifle", weap = { "WeapPlasmaRifle", 0x4344 }, ammo = { nil, 0x4485 }, show = 0x58C00, rounds = 100 },
-    rcw = { name = "Laser RCW", weap = { "WeapNVLaserRCW", 0x9073B }, ammo = { "AmmoElectronChargePack", 0x6B53E }, show = 0x140522, rounds = 240 },
-    gauss = { name = "Gauss Rifle", weap = { "WeapNVGaussRifle", 0x15837B }, ammo = { nil, 0x4485 }, show = 0x15837A, rounds = 40 },
-    amr = { name = "Anti-Materiel Rifle", weap = { "WeapNVAntiMaterielRifle", 0x8F21C }, ammo = { "Ammo50MG", 0x8ECFF }, show = 0x129A40, rounds = 40 },
-    smg127 = { name = "12.7mm Submachine Gun", weap = { "WeapNV127mmSubmachineGun", 0x1429D1 }, ammo = { nil, 0x1429CF }, show = 0x14761B, rounds = 120 },
-    laser = { name = "Laser Rifle", weap = { "WeapLaserRifle", 0x4336 }, ammo = { nil, 0x4485 }, show = 0x26051, rounds = 120 },
-    caster = { name = "Plasma Caster", weap = { "WeapNVPlasmaCaster", 0x906CF }, ammo = { nil, 0x4485 }, show = 0x14E18B, rounds = 60, hand = "one" },
-    multiplas = { name = "Multiplas Rifle", weap = { "WeapNVMultiplasRifle", 0x121168 }, ammo = { nil, 0x4485 }, show = 0x15EC36, rounds = 120 },
-    flamer = { name = "Flamer", weap = { "WeapFlamer", 0x432D }, ammo = { nil, 0x29371 }, show = 0x6184F, rounds = 300 },
-    missile = { name = "Missile Launcher", weap = { "WeapMissileLauncher", 0x4340 }, ammo = { nil, 0x29383 }, show = 0xA250D, rounds = 12 },
-    grenade = { name = "Grenade Launcher", weap = { "WeapNVGrenadeLauncher", 0x7EA25 }, ammo = { nil, 0x7EA26 }, show = 0x136F96, rounds = 24 },
-    repeater = { name = "Cowboy Repeater", weap = { "WeapNVCowboyRepeater", 0x8F21A }, ammo = { "Ammo357Magnum", 0x8ED02 }, show = 0xA473A, rounds = 60 },
+    pistol9 = { label = "starting pistol", weap = { "WeapNV9mmPistol", 0xE3778 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xE7653, rounds = 80, hand = "one" },
+    varmint = { label = "small-game rifle", weap = { "WeapNVVarmintRifle", 0x7EA24 }, ammo = { "Ammo556mm", 0x4240 }, show = 0xDA122, rounds = 40 },
+    caravan = { label = "side-by-side shotgun", weap = { "WeapNVCaravanShotgun", 0xCD53A }, ammo = { nil, 0xE86F2 }, show = 0xE490B, rounds = 40 },
+    smg9 = { label = "light submachine gun", weap = { "WeapNV9mmSubmachineGun", 0x8F217 }, ammo = { "Ammo9mm", 0x8ED03 }, show = 0xEA620, rounds = 180 },
+    service = { label = "infantry rifle", weap = { "WeapNVServiceRifle", 0xE9C3B }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD0B, rounds = 120 },
+    trail = { label = "lever-action carbine", weap = { "WeapNVTrailCarbine", 0xCD539 }, ammo = { nil, 0x2937E }, show = 0xD7754, rounds = 60 },
+    hunting = { label = "pump shotgun", weap = { "WeapNVHuntingShotgun", 0x8ED0B }, ammo = { nil, 0x8ECF5 }, show = 0xE712D, rounds = 40 },
+    carbine = { label = "full-auto carbine", weap = { "WeapNVAssaultCarbine", 0x8F21E }, ammo = { "Ammo5mm", 0x6B53D }, show = 0x10FD0D, rounds = 160 },
+    marksman = { label = "scoped carbine", weap = { "WeapNVMarksmanCarbine", 0x106FEA }, ammo = { "Ammo556mm", 0x4240 }, show = 0x10FD10, rounds = 100 },
+    riot = { label = "drum shotgun", weap = { "WeapNVRiotShotgun", 0x8ED0A }, ammo = { nil, 0x8ECF5 }, show = 0x147619, rounds = 60 },
+    lmg = { label = "belt-fed gun", weap = { "WeapNVLightMachineGun", 0x906DF }, ammo = { "Ammo556mm", 0x4240 }, show = 0x14443D, rounds = 300 },
+    minigun = { label = "six-barrel gun", weap = { "WeapMinigun", 0x433F }, ammo = { "Ammo5mm", 0x6B53D }, show = 0xA1ABE, rounds = 500 },
+    plasma = { label = "green-bolt rifle", weap = { "WeapPlasmaRifle", 0x4344 }, ammo = { nil, 0x4485 }, show = 0x58C00, rounds = 100 },
+    rcw = { label = "rapid-fire beam gun", weap = { "WeapNVLaserRCW", 0x9073B }, ammo = { "AmmoElectronChargePack", 0x6B53E }, show = 0x140522, rounds = 240 },
+    gauss = { label = "magnet rifle", weap = { "WeapNVGaussRifle", 0x15837B }, ammo = { nil, 0x4485 }, show = 0x15837A, rounds = 40 },
+    amr = { label = "big-bore rifle", weap = { "WeapNVAntiMaterielRifle", 0x8F21C }, ammo = { "Ammo50MG", 0x8ECFF }, show = 0x129A40, rounds = 40 },
+    smg127 = { label = "heavy submachine gun", weap = { "WeapNV127mmSubmachineGun", 0x1429D1 }, ammo = { nil, 0x1429CF }, show = 0x14761B, rounds = 120 },
+    laser = { label = "beam rifle", weap = { "WeapLaserRifle", 0x4336 }, ammo = { nil, 0x4485 }, show = 0x26051, rounds = 120 },
+    caster = { label = "heavy bolt thrower", weap = { "WeapNVPlasmaCaster", 0x906CF }, ammo = { nil, 0x4485 }, show = 0x14E18B, rounds = 60, hand = "one" },
+    multiplas = { label = "triple-bolt rifle", weap = { "WeapNVMultiplasRifle", 0x121168 }, ammo = { nil, 0x4485 }, show = 0x15EC36, rounds = 120 },
+    flamer = { label = "fire thrower", weap = { "WeapFlamer", 0x432D }, ammo = { nil, 0x29371 }, show = 0x6184F, rounds = 300 },
+    missile = { label = "rocket tube", weap = { "WeapMissileLauncher", 0x4340 }, ammo = { nil, 0x29383 }, show = 0xA250D, rounds = 12 },
+    grenade = { label = "grenade gun", weap = { "WeapNVGrenadeLauncher", 0x7EA25 }, ammo = { nil, 0x7EA26 }, show = 0x136F96, rounds = 24 },
+    repeater = { label = "lever-action repeater", weap = { "WeapNVCowboyRepeater", 0x8F21A }, ammo = { "Ammo357Magnum", 0x8ED02 }, show = 0xA473A, rounds = 60 },
 }
 
 Layout.START_WEAPON = "pistol9"
 
 -- Wall weapons: on the wall `side` of a room's corner `tile`, moved `shift` units along it
--- away from the corner's pillar (the middle of a plain wall piece is a deep recess). Buying again when it is owned buys ammo at half the price.
+-- away from the corner's pillar (README.md, "The room pieces"). Buying again when it is
+-- owned buys ammo at half the price.
 Layout.wallbuys = {
     { key = "varmint", room = "pump", tile = { 0, 2 }, side = "N", shift = { 48, 0 }, weapon = "varmint", price = 300 },
     { key = "caravan", room = "pump", tile = { 0, 0 }, side = "W", shift = { 0, 48 }, weapon = "caravan", price = 500 },
