@@ -42,7 +42,7 @@
 //! - **Impacts ready before the first hit** (#10406): the parts of an impact model that play
 //!   a clip can be over in 0.13 s, and a draw whose pipeline is still compiling is skipped
 //!   (`crate::pipeline_gate`), so the first hit on a material could lose them whole. The
-//!   impact models of a weapon in use are therefore loaded one a frame and played once too
+//!   impact models of a weapon in use are therefore loaded in the background and played once too
 //!   small to see ([`ready_impacts`]), which has their pipelines made [design].
 //! - **Shell casings.** [`CasingFx`]: the WEAP's casing model, falling and bouncing; a
 //!   bounce from at least [`CASING_KNOCK`] units/s plays the casing's PHY sound
@@ -261,6 +261,8 @@ struct ShotFx {
     impacts_to_ready: VecDeque<String>,
     impacts_asked: HashSet<String>,
     impacts_ready: u32,
+    /// What putting them in the world cost the frame, ms: the most for one, and all.
+    impacts_ready_ms: (f64, f64),
     projectiles: u32,
     /// Of those, the flames that stood at the muzzle ([`flame_pass`]).
     flames: u32,
@@ -568,7 +570,9 @@ fn impact_models(forms: &fnv_combat::fx::FxForms, weapon: FormId, asked: &mut Ha
 }
 
 /// Have the impact models of the weapons in use ready before their first hit (module notes):
-/// the player's when it comes to hand, another actor's when it is drawn. One model a frame.
+/// the player's when it comes to hand, another actor's when it is drawn. One model at a time,
+/// its file read and prepared on a worker thread, so a weapon drawn in a fight costs no frame
+/// a load.
 fn ready_impacts(
     mut commands: Commands,
     combat: Res<Combat>,
@@ -599,6 +603,11 @@ fn ready_impacts(
     for w in own.into_iter().chain(drawn.iter().map(|h| h.weapon)) {
         fx.impacts_to_ready.extend(impact_models(&sfx.forms, w, &mut fx.impacts_asked));
     }
+    let Some(model) = fx.impacts_to_ready.front() else { return };
+    let t0 = std::time::Instant::now();
+    if !models.models_ready([(fnv_actor::resolve::mesh_path(model).as_str(), &[][..])]) {
+        return;
+    }
     let Some(model) = fx.impacts_to_ready.pop_front() else { return };
     let Some(pm) = load(&mut models, fx, "impact", &model) else { return };
     // A model with no clip stays for its record's duration, long enough to be seen.
@@ -609,7 +618,9 @@ fn ready_impacts(
         commands.entity(e).insert(NoFrustumCulling);
     }
     commands.entity(holder).insert(Unseen(UNSEEN_FRAMES));
+    let spent = t0.elapsed().as_secs_f64() * 1000.0;
     fx.impacts_ready += 1;
+    fx.impacts_ready_ms = (fx.impacts_ready_ms.0.max(spent), fx.impacts_ready_ms.1 + spent);
 }
 
 /// Muzzle flashes: one for each shot fired, gone after their time.
@@ -1215,7 +1226,10 @@ fn report(mut exit: MessageReader<AppExit>, fx: Res<ShotFx>) {
         }
         info!("shot fx: {} effect models played their own animation, {} explosion screen effects", fx.animated, fx.screen_effects);
         if fx.impacts_ready > 0 {
-            info!("shot fx: {} impact models made ready before a hit", fx.impacts_ready);
+            info!(
+                "shot fx: {} impact models made ready before a hit (files read on worker threads; in the frame {:.2} ms at most for one, {:.2} ms in all)",
+                fx.impacts_ready, fx.impacts_ready_ms.0, fx.impacts_ready_ms.1
+            );
         }
         if fx.explosions > 0 {
             info!("shot fx: {} explosions turned to the ground under them, {} upright", fx.explosions_aligned, fx.explosions - fx.explosions_aligned - fx.explosions_placed_turned);

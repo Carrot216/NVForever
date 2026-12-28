@@ -78,7 +78,7 @@ Survey of the 76 files under `meshes\effects\` whose names hold "explosion", "im
 - **Ready before the first hit** (#10406) [design]: the impact models of wood and concrete
   hold a billboard plane that is over after 0.13 s and 0.27 s, and a draw whose pipeline is
   still compiling is skipped, so the first hit on a material could show none of it. A
-  weapon's impact models are loaded one a frame when it comes to hand (another actor's: when
+  weapon's impact models are loaded in the background when it comes to hand (another actor's: when
   it is drawn) and played once too small to see. That this is why the short column at an
   impact was missing in our pictures is a [hypothesis]: they show one shot for each ground;
   a second shot at the same wall tells. `NVF_IMPACTS_READY=0` turns it off.
