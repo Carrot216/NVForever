@@ -177,9 +177,9 @@
 //!   (`Loading::lamp_shadows_busy`, "ALC shadows" in its phases line) while lamps drew in the
 //!   last frame or any chosen lamp still has marked faces, at most [`PREDRAW_CAP_SECS`]
 //!   ([`predraw_busy`]). When the screen comes down: `light shadows: <n> lights pre-drawn
-//!   under the loading screen (<f> faces, <s> into the static cache); <c> casting, <u> of
-//!   them not drawn yet; <o> of those pre-drawn out of view`. Aid
-//!   `NVF_LIGHT_SHADOW_PREDRAW=0` (none pre-drawn, in view or not).
+//!   under the loading screen (<f> faces, <s> into the static cache, <m> moving casters kept
+//!   out of it); <c> casting, <u> of them not drawn yet; <o> of those pre-drawn out of view`.
+//!   Aid `NVF_LIGHT_SHADOW_PREDRAW=0` (none pre-drawn, in view or not).
 //! - **Kept shadow phases** (2026-11-19, the patched bevy_pbr: engine/vendor/README.md "kept
 //!   shadow phases"). A held light's shadow phases, pipeline keys and specialized pipelines
 //!   outlive its views while it keeps its slot, so switching it on again queues and
@@ -890,6 +890,8 @@ struct Predraw {
     lights: EntityHashSet,
     faces: u64,
     static_faces: u64,
+    /// Moving casters left out of the faces drawn into the static cache ([`Pass::moving`]).
+    moving: u64,
     /// Lights drawn while the camera did not see them (shown to Bevy's culling,
     /// [`shown_unseen`]).
     unseen: EntityHashSet,
@@ -921,8 +923,9 @@ pub struct Pass {
     pub put_back: u64,
     /// Shapes that moved after they were in the static caches and became dynamic.
     pub promoted: u64,
-    /// Moving casters with no bounds yet left out of faces drawn into the static cache
-    /// ([`moving_caster`]), each once for each such face.
+    /// Moving casters left out of faces drawn into the static cache ([`moving_caster`]), each
+    /// once for each such face, and of those the ones with no bounds yet.
+    pub moving: u64,
     pub unbounded: u64,
     /// Faces drawn into the cache quietly (not copied out; composited next).
     pub quiet: u64,
@@ -1019,7 +1022,10 @@ impl Plugin for LightShadowsPlugin {
             .init_resource::<NvfShadowLightsShown>()
             .add_plugins(ExtractResourcePlugin::<HoldLightShadowMaps>::default())
             .add_systems(PostUpdate, watch_map_textures.before(shadow_lights).run_if(live))
-            .add_systems(PostUpdate, classify_casters.before(shadow_lights).run_if(live))
+            // After the models a script attaches are spawned (nif_attachments.rs, in
+            // `MirrorSystems`): looked at only in the next frame, one on an actor went into a
+            // static cache drawn in its first (#10469).
+            .add_systems(PostUpdate, classify_casters.after(crate::nif_mirror::MirrorSystems).before(shadow_lights).run_if(live))
             .add_systems(PostUpdate, watch_body_casting.before(shadow_lights).run_if(live))
             .add_systems(
                 PostUpdate,
@@ -1408,7 +1414,7 @@ pub fn pass_summary(p: &Pass, frames: u64) -> String {
     let on = |b: bool| if b { "on" } else { "OFF" };
     let [served, candidates, filed, everywhere] = p.grid;
     format!(
-        "light shadows: performance pass over {frames} frames: lights at steps near/mid/far {:.1}/{:.1}/{:.1} a frame; small-caster cut-off ({}) casters cut {:.1} a frame, marks skipped {:.2} a frame, redraws for a finer step {}; caster grid ({}) {:.2} lamps served a frame, {:.0} candidates each, {filed} meshes filed ({everywhere} for every light); distance fade ({}) {:.1} lights fading a frame; face culling ({}) {:.2} marked faces held out of view a frame; static cache ({}) {:.2} static redraws (faces) a frame, {:.2} dynamic recomposites a frame, {:.2} layer copies a frame, {} faces put back after a static redraw, {} of them drawn quietly, {} shapes became dynamic, {} moving casters without bounds kept out of the cache, {} draws lost out of view; {:.2} marked lights waited a frame for a draw, the longest {} frames; {} redraws for casters not ready ({} views drawn with casters missing, {} while a pipeline was built); {} lights changed cube texture; loading-screen pre-draw ({}) {} lights; {} lamps fading out gave up their slot to the pools' caps",
+        "light shadows: performance pass over {frames} frames: lights at steps near/mid/far {:.1}/{:.1}/{:.1} a frame; small-caster cut-off ({}) casters cut {:.1} a frame, marks skipped {:.2} a frame, redraws for a finer step {}; caster grid ({}) {:.2} lamps served a frame, {:.0} candidates each, {filed} meshes filed ({everywhere} for every light); distance fade ({}) {:.1} lights fading a frame; face culling ({}) {:.2} marked faces held out of view a frame; static cache ({}) {:.2} static redraws (faces) a frame, {:.2} dynamic recomposites a frame, {:.2} layer copies a frame, {} faces put back after a static redraw, {} of them drawn quietly, {} shapes became dynamic, {} moving casters ({} without bounds) kept out of the cache, {} draws lost out of view; {:.2} marked lights waited a frame for a draw, the longest {} frames; {} redraws for casters not ready ({} views drawn with casters missing, {} while a pipeline was built); {} lights changed cube texture; loading-screen pre-draw ({}) {} lights; {} lamps fading out gave up their slot to the pools' caps",
         per(p.steps[0]),
         per(p.steps[1]),
         per(p.steps[2]),
@@ -1431,6 +1437,7 @@ pub fn pass_summary(p: &Pass, frames: u64) -> String {
         p.put_back,
         p.quiet,
         p.promoted,
+        p.moving,
         p.unbounded,
         p.lost,
         per(p.waited),
@@ -2894,10 +2901,11 @@ fn shadow_lights(
         if p.began.is_some() {
             let casting: Vec<&LampState> = state.lamps.values().filter(|s| !s.transient && !s.leaving).collect();
             info!(
-                "light shadows: {} lights pre-drawn under the loading screen ({} faces, {} into the static cache); {} casting, {} of them not drawn yet; {} of those pre-drawn out of view",
+                "light shadows: {} lights pre-drawn under the loading screen ({} faces, {} into the static cache, {} moving casters kept out of it); {} casting, {} of them not drawn yet; {} of those pre-drawn out of view",
                 p.lights.len(),
                 p.faces,
                 p.static_faces,
+                p.moving,
                 casting.len(),
                 casting.iter().filter(|s| s.fresh).count(),
                 p.unseen.len()
@@ -3061,7 +3069,9 @@ type Shapes<'a> = (&'a GlobalTransform, Option<&'a Aabb>, Has<LightFixture>, Opt
 /// `calculate_bounds` gives it no `Aabb` until the mark comes off) is told the same way.
 /// Until #6597 such a shape was kept in every list, the static cache's too [observed
 /// 2026-12-09: smoke `light-shadows-travel-body` counts about 23,000 such entries under the
-/// start's screen and 145 under the travel into the Atomic Wrangler]. That is taken to be
+/// start's screen and 145 under the travel into the Atomic Wrangler]. Since 7319570e83 the
+/// mark comes later in the frame, so such a shape can have its bounds first (#10469): the
+/// count covers both ([`Pass::moving`]). That is taken to be
 /// how a player's unposed shadow, arms out, stayed on a wall after a travel with an armour
 /// change until the light's next full redraw (player report on #6597) [hypothesis: the
 /// smoke run's frames did not show the copy on main].
@@ -3121,7 +3131,7 @@ fn skip_fixtures(
         let (to_static, composite) = state.lamps.get(&light).map_or((0, 0), |s| (s.to_static, s.composite));
         let mut dynamic_in = 0u8;
         let mut cuts = 0u64;
-        let mut unbounded = 0u64;
+        let (mut moving, mut unbounded) = (0u64, 0u64);
         let at = t.translation();
         let mut lists: Vec<&mut Vec<Entity>> = Vec::with_capacity(6);
         if let Some(cube) = cube {
@@ -3159,6 +3169,7 @@ fn skip_fixtures(
                 let Some(aabb) = aabb else {
                     if dynamic {
                         dynamic_in |= bit;
+                        moving += u64::from(into_cache);
                         unbounded += u64::from(into_cache);
                     }
                     return keeps_caster(into_cache, over_cache, dynamic);
@@ -3185,11 +3196,16 @@ fn skip_fixtures(
                 }
                 if dynamic {
                     dynamic_in |= bit;
+                    moving += u64::from(into_cache);
                 }
                 keeps_caster(into_cache, over_cache, dynamic)
             });
         }
+        state.pass.moving += moving;
         state.pass.unbounded += unbounded;
+        if state.predraw.screen && state.predraw.began.is_some() {
+            state.predraw.moving += moving;
+        }
         if cuts > 0 {
             state.pass.cut_casters += cuts;
             if let Some(s) = state.lamps.get_mut(&light) {
@@ -4035,6 +4051,7 @@ mod tests {
             composited: 40,
             put_back: 5,
             promoted: 2,
+            moving: 9,
             unbounded: 8,
             quiet: 4,
             lost: 1,
@@ -4053,7 +4070,7 @@ mod tests {
         assert!(s.contains("distance fade (on) 2.5 lights fading a frame"), "{s}");
         assert!(s.contains("face culling (on) 0.30 marked faces held out of view a frame;"), "{s}");
         assert!(
-            s.contains("static cache (on) 0.12 static redraws (faces) a frame, 0.40 dynamic recomposites a frame, 0.52 layer copies a frame, 5 faces put back after a static redraw, 4 of them drawn quietly, 2 shapes became dynamic, 8 moving casters without bounds kept out of the cache, 1 draws lost out of view; 0.25 marked lights waited a frame for a draw, the longest 3 frames; 6 redraws for casters not ready (9 views drawn with casters missing, 2 while a pipeline was built); 5 lights changed cube texture;"),
+            s.contains("static cache (on) 0.12 static redraws (faces) a frame, 0.40 dynamic recomposites a frame, 0.52 layer copies a frame, 5 faces put back after a static redraw, 4 of them drawn quietly, 2 shapes became dynamic, 9 moving casters (8 without bounds) kept out of the cache, 1 draws lost out of view; 0.25 marked lights waited a frame for a draw, the longest 3 frames; 6 redraws for casters not ready (9 views drawn with casters missing, 2 while a pipeline was built); 5 lights changed cube texture;"),
             "{s}"
         );
         assert!(s.contains("loading-screen pre-draw (on) 7 lights;"), "{s}");
@@ -4149,11 +4166,11 @@ mod tests {
             let state = app.world().resource::<LampShadowState>();
             if into {
                 assert_eq!(kept, &vec![wall], "only the static shape goes into the cache");
-                assert_eq!(state.pass.unbounded, 2);
+                assert_eq!((state.pass.moving, state.pass.unbounded), (2, 2));
                 assert_eq!(state.lamps[&light].dynamic_faces, 1, "the face is composited next, the body put back");
             } else {
                 assert_eq!(kept, &vec![body, hat], "the moving ones are drawn over the cache");
-                assert_eq!(state.pass.unbounded, 0);
+                assert_eq!((state.pass.moving, state.pass.unbounded), (0, 0));
             }
         }
     }
@@ -4245,6 +4262,11 @@ mod tests {
             assert!([wall, skinned, hat, body].iter().all(|&e| has(e) == bounds.is_some()), "the case is the one meant");
             assert!(app.world().get::<bevy::camera::visibility::NoFrustumCulling>(hat).is_some(), "marked by the screen");
             let (seen, attached) = (app.world().resource::<Seen>(), &app.world().resource::<Attach>().shapes);
+            let state = app.world().resource::<LampShadowState>();
+            let (moving, unbounded, screen) = (state.pass.moving, state.pass.unbounded, state.predraw.moving);
+            if moving == 0 || screen == 0 || unbounded != if bounds.is_some() { 0 } else { moving } {
+                wrong.push(format!("counted {moving} moving, {unbounded} without bounds, {screen} under the screen (bounds: {})", bounds.is_some()));
+            }
             let case = if bounds.is_some() { "with bounds" } else { "without bounds" };
             if !seen.cache.contains(&wall) {
                 wrong.push(format!("{case}: the static shape is not in the cache"));
