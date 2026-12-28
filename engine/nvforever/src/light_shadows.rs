@@ -4207,7 +4207,9 @@ mod tests {
             let mut sky = crate::sky::SkyState::default();
             (sky.shadow_distance, sky.shadow_reach) = (4000.0, 1.0);
             let mut app = App::new();
-            app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin, bevy::mesh::MeshPlugin, bevy::camera::CameraPlugin, bevy::light::LightPlugin))
+            app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
+                .init_asset::<Image>()
+                .add_plugins((bevy::mesh::MeshPlugin, bevy::camera::CameraPlugin, bevy::light::LightPlugin))
                 .insert_resource(sky)
                 .insert_resource(nvf_play::loading::Loading::starting_for_test(false))
                 .init_resource::<Seen>()
