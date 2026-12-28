@@ -573,6 +573,7 @@ fn impact_models(forms: &fnv_combat::fx::FxForms, weapon: FormId, asked: &mut Ha
 /// the player's when it comes to hand, another actor's when it is drawn. One model at a time,
 /// its file read and prepared on a worker thread, so a weapon drawn in a fight costs no frame
 /// a load.
+#[allow(clippy::too_many_arguments)]
 fn ready_impacts(
     mut commands: Commands,
     combat: Res<Combat>,
@@ -596,7 +597,7 @@ fn ready_impacts(
     }
     let (Some(sfx), Ok(root)) = (sfx, root.single()) else { return };
     let fx = &mut *fx;
-    let own = combat.weapon.filter(|w| *last != Some(*w));
+    let own = combat.player_weapon().filter(|w| *last != Some(*w));
     if own.is_some() {
         *last = own;
     }
