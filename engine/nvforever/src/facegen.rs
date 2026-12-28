@@ -208,11 +208,6 @@ impl FaceGenCache {
             egm.apply(p, &fg.fggs, &fg.fgga);
             let shaped = Arc::new(p.clone());
             face_normals::shape(&s.cpu, &mut mesh, &shaped);
-            if face_normals::aid() == face_normals::Aid::Log {
-                if let Some(t) = face_normals::of(&s.cpu).map(|n| n.turned(&shaped)) {
-                    info!("face normals: {model} shape {i}: turned {:.1} degrees at most, {:.2} on average, by the face's shape", t.most, t.mean);
-                }
-            }
             out[i] = Some((ctx.models.meshes.add(mesh), shaped));
             self.morphed_shapes += 1;
         }

@@ -1078,7 +1078,7 @@ Now (`nvf_assets::face_normals`) [design]:
 
 What the original does is not known: observer check 8594-face-light-after-shaping. Test aid
 `NVF_FACE_NORMALS`: `file` (the stored normals, as before), `shape` (turned for the shape, not
-while talking), `log` (one line per shape made: the most and the mean turn, in degrees).
+while talking), `log` (one line per shape made, naming the actor: the most and the mean turn, in degrees).
 
 ## 5. CLI contract
 
