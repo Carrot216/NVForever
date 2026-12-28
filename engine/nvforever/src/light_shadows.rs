@@ -4158,6 +4158,97 @@ mod tests {
         }
     }
 
+    /// #10469: through the plugin itself, with the marks of a loading screen (pipeline_prewarm.rs)
+    /// and Bevy's culling: no moving shape is ever in a face drawn into a lamp's static cache,
+    /// whether it has bounds or not (which of the two it is under the screen depends on
+    /// whether its bounds were worked out before it was marked), and each is drawn over it.
+    /// The shapes: a skinned one, a rigid one under an actor's rig, one on the player's body's
+    /// layer, and a model a script attaches to an actor (nif_attachments.rs, spawned in
+    /// `PostUpdate`), new in a frame that draws the caches.
+    #[test]
+    fn no_moving_shape_goes_into_a_static_cache_under_a_loading_screen() {
+        #[derive(Resource, Default)]
+        struct Seen {
+            cache: EntityHashSet,
+            over: EntityHashSet,
+        }
+        #[derive(Resource)]
+        struct Attach {
+            rig: Entity,
+            bounds: Option<Aabb>,
+            shapes: Vec<Entity>,
+        }
+        fn see(lights: Query<(Entity, &CubemapVisibleEntities, &PointLight)>, state: Res<LampShadowState>, mut seen: ResMut<Seen>) {
+            for (e, faces, light) in &lights {
+                let Some(s) = state.lamps.get(&e).filter(|_| light.shadow_maps_enabled) else { continue };
+                for (face, list) in faces.iter().enumerate() {
+                    if s.to_static & (1 << face) != 0 {
+                        seen.cache.extend(list.entities.iter().copied());
+                    } else if s.composite & (1 << face) != 0 {
+                        seen.over.extend(list.entities.iter().copied());
+                    }
+                }
+            }
+        }
+        // A shape 200 units in front of the lamp, wide enough to be no fixture and not cut off.
+        fn shape(commands: &mut Commands, bounds: Option<Aabb>) -> Entity {
+            let e = commands.spawn((Mesh3d::default(), Transform::from_xyz(0.0, 0.0, -200.0), Visibility::Visible)).id();
+            if let Some(b) = bounds {
+                commands.entity(e).insert(b);
+            }
+            e
+        }
+        fn attach(mut commands: Commands, mut a: ResMut<Attach>) {
+            let e = shape(&mut commands, a.bounds);
+            commands.entity(e).insert(ChildOf(a.rig));
+            a.shapes.push(e);
+        }
+        for bounds in [None, Some(Aabb::from_min_max(Vec3::splat(-150.0), Vec3::splat(150.0)))] {
+            let mut sky = crate::sky::SkyState::default();
+            (sky.shadow_distance, sky.shadow_reach) = (4000.0, 1.0);
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin, bevy::mesh::MeshPlugin, bevy::camera::CameraPlugin, bevy::light::LightPlugin))
+                .insert_resource(sky)
+                .insert_resource(nvf_play::loading::Loading::starting_for_test(false))
+                .init_resource::<Seen>()
+                .add_plugins((crate::pipeline_prewarm::PipelinePrewarmPlugin, LightShadowsPlugin(LightShadowMode::Quality)))
+                .add_systems(PostUpdate, attach.in_set(crate::nif_mirror::MirrorSystems).before(TransformSystems::Propagate))
+                .add_systems(PostUpdate, see.after(skip_fixtures));
+            let world = app.world_mut();
+            world.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+            let light = PointLight { range: 600.0, intensity: 1000.0, ..default() };
+            world.spawn((light, ShadowSource(SourceKind::Attached), Transform::from_xyz(0.0, 0.0, -300.0)));
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            let mut commands = Commands::new(&mut queue, world);
+            let rig = crate::limbs::ActorRig { reference: 7, base: 8, body: 8, skeleton: String::new(), skel: default(), nodes: vec![], base_scale: 1.0 };
+            let rig = commands.spawn((rig, Transform::default(), Visibility::Visible)).id();
+            let [wall, skinned, hat, body] = [(); 4].map(|()| shape(&mut commands, bounds));
+            commands.entity(skinned).insert(SkinnedMesh { inverse_bindposes: Handle::default(), joints: Vec::new() });
+            commands.entity(hat).insert(ChildOf(rig));
+            commands.entity(body).insert(RenderLayers::layer(crate::sky::BODY_LAYER));
+            queue.apply(world);
+            world.insert_resource(Attach { rig, bounds, shapes: Vec::new() });
+            for _ in 0..12 {
+                // The lamps' caches are due every frame, as while the cells arrive.
+                for s in app.world_mut().resource_mut::<LampShadowState>().lamps.values_mut() {
+                    (s.dirty, s.static_dirty) = (ALL_FACES, ALL_FACES);
+                }
+                app.update();
+            }
+            let of = |e: &Entity| app.world().get::<Aabb>(*e).is_some();
+            assert!([wall, skinned, hat, body].iter().all(|e| of(e) == bounds.is_some()), "the case is the one meant");
+            assert!(app.world().get::<bevy::camera::visibility::NoFrustumCulling>(hat).is_some(), "marked by the screen");
+            let (seen, attached) = (app.world().resource::<Seen>(), &app.world().resource::<Attach>().shapes);
+            assert!(seen.cache.contains(&wall), "the static shape is in the cache");
+            let moving: Vec<Entity> = [skinned, hat, body].into_iter().chain(attached.iter().copied()).collect();
+            let wrong: Vec<usize> = (0..moving.len()).filter(|&i| seen.cache.contains(&moving[i])).collect();
+            assert!(wrong.is_empty(), "bounds {}: moving shapes {wrong:?} of {} went into the cache", bounds.is_some(), moving.len());
+            for (name, e) in [("skinned", skinned), ("under a rig", hat), ("the body's", body), ("attached", attached[0])] {
+                assert!(seen.over.contains(&e), "{name}: drawn over the cache");
+            }
+        }
+    }
+
     #[test]
     fn transients_spot_lights_moving_lights_and_the_aids_take_the_plain_path() {
         assert!(!plain_path(true, false, false, false, false), "a still point lamp is cached");
