@@ -20,6 +20,7 @@ use bevy::render::render_resource::TextureFormat;
 use fnv_actor::facegen::{Egm, Egt};
 use fnv_actor::records::FaceGen;
 use nvf_assets::actor::{ActorCtx, PreparedPart};
+use nvf_assets::face_normals;
 use nvf_assets::{GameData, NifMaterial};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -183,7 +184,8 @@ impl FaceGenCache {
     /// (`Appearance::shape_facegen`) where an `.egm` covers the shape's vertices. With an
     /// `.egm` beside the model: a one-shape part, or a shape with exactly the EGM's
     /// vertex count. Without one: a shape with an `.egm` of its own ([`shape_sibling`])
-    /// of exactly its vertex count.
+    /// of exactly its vertex count. The normals turn with the vertices
+    /// (`nvf_assets::face_normals`, #8594).
     pub fn morph(&mut self, ctx: &mut ActorCtx, part: &PreparedPart, model: &str, fg: &FaceGen) -> Vec<Option<Morphed>> {
         let mut out = vec![None; part.shapes.len()];
         let whole = self.egm(&ctx.models.data, &sibling(model, "egm"));
@@ -205,6 +207,12 @@ impl FaceGenCache {
             let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else { continue };
             egm.apply(p, &fg.fggs, &fg.fgga);
             let shaped = Arc::new(p.clone());
+            face_normals::shape(&s.cpu, &mut mesh, &shaped);
+            if face_normals::aid() == face_normals::Aid::Log {
+                if let Some(t) = face_normals::of(&s.cpu).map(|n| n.turned(&shaped)) {
+                    info!("face normals: {model} shape {i}: turned {:.1} degrees at most, {:.2} on average, by the face's shape", t.most, t.mean);
+                }
+            }
             out[i] = Some((ctx.models.meshes.add(mesh), shaped));
             self.morphed_shapes += 1;
         }

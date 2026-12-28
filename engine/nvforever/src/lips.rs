@@ -30,7 +30,7 @@
 //!   Blink channels ([`layered_eyes`], #8645).
 //! - **How.** An actor with a moving face ([`Face`]) has each of its moving shapes drawn
 //!   from a mesh of its own whose positions are rewritten when the weights change
-//!   (normals are kept as they are); it gets its own meshes back when it is let go.
+//!   (normals stay those of the face at rest); it gets its own meshes back when it is let go.
 //!   Speakers without a rig — creatures, robots, talking activators, the unseen — are
 //!   skipped, with a log line.
 //!
@@ -52,7 +52,7 @@ use fnv_actor::Appearance;
 use fnv_sim::FormId;
 use fnv_voice::lip::{channel, Lip, CHANNELS, CHANNEL_NAMES, PHONEMES};
 use nvf_assets::actor::{PartUse, SpawnedActor};
-use nvf_assets::GameData;
+use nvf_assets::{face_normals, GameData};
 use nvf_play::voice::{sound_position, VoiceState};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::PI;
@@ -816,6 +816,7 @@ fn prepare(st: &mut LipState, rig: &LipRig, world: &ActorWorld, data: &GameData,
         let mut mesh = (*s.cpu).clone();
         mesh.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, base.clone());
+        face_normals::shape(&s.cpu, &mut mesh, &base);
         count += morphs.len();
         out.push(Moving { entity: s.entity, rest: s.rest.clone(), mesh: meshes.add(mesh), base, morphs, shown: [0.0; SLOTS] });
     }
