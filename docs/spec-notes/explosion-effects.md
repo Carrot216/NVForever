@@ -75,6 +75,13 @@ Survey of the 76 files under `meshes\effects\` whose names hold "explosion", "im
   [documented: xEdit IPCT "Effect - Duration"], one whose puff comes from add-on nodes for
   its own animation's length [observed: p97b_impact_dirt_still_10052 and two more jobs,
   particles.md §2].
+- **Ready before the first hit** (#10406) [design]: the impact models of wood and concrete
+  hold a billboard plane that is over after 0.13 s and 0.27 s, and a draw whose pipeline is
+  still compiling is skipped, so the first hit on a material could show none of it. A
+  weapon's impact models are loaded one a frame when it comes to hand (another actor's: when
+  it is drawn) and played once too small to see. That this is why the short column at an
+  impact was missing in our pictures is a [hypothesis]: they show one shot for each ground;
+  a second shot at the same wall tells. `NVF_IMPACTS_READY=0` turns it off.
 - **Not played**: `NiGeomMorpherController` (`explosionsplash.nif`). Played since
   2026-10-20 (particles.md §6): `NiPSysGravityStrengthCtlr`, `NiPSysEmitterSpeedCtlr`,
   `NiPSysEmitterInitialRadiusCtlr` and the other emitter float controllers, keyed birth

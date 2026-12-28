@@ -39,6 +39,11 @@
 //!   normal, the projectile's direction or its reflection [documented: the IPCT fields;
 //!   hypothesis: that +z is the axis turned, from the impact models' add-on nodes
 //!   standing along +z].
+//! - **Impacts ready before the first hit** (#10406): the parts of an impact model that play
+//!   a clip can be over in 0.13 s, and a draw whose pipeline is still compiling is skipped
+//!   (`crate::pipeline_gate`), so the first hit on a material could lose them whole. The
+//!   impact models of a weapon in use are therefore loaded one a frame and played once too
+//!   small to see ([`ready_impacts`]), which has their pipelines made [design].
 //! - **Shell casings.** [`CasingFx`]: the WEAP's casing model, falling and bouncing; a
 //!   bounce from at least [`CASING_KNOCK`] units/s plays the casing's PHY sound
 //!   ([`casing_sound`]) where it lands, up to [`CASING_SOUNDS`] times a casing [design].
@@ -85,6 +90,7 @@
 //! - **Impact decals.** The decal an impact leaves is drawn by `crate::decals`.
 
 use fnv_extender::traits::*;
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
@@ -99,7 +105,7 @@ use nvf_play::phys::PhysState;
 use fnv_combat::data::ProjectileStats;
 use fnv_sim::FormId;
 use nvf_play::sfx::{PlaySound, Sfx};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::light_shadows::{ShadowSource, SourceKind};
@@ -251,6 +257,10 @@ struct ShotFx {
     actor_flashes_at_shot: u32,
     /// Weapons drawn on other actors whose flash and projectile models were loaded.
     actor_weapons_loaded: HashSet<fnv_sim::FormId>,
+    /// Impact models to make ready ([`ready_impacts`]), and those asked for so far.
+    impacts_to_ready: VecDeque<String>,
+    impacts_asked: HashSet<String>,
+    impacts_ready: u32,
     projectiles: u32,
     /// Of those, the flames that stood at the muzzle ([`flame_pass`]).
     flames: u32,
@@ -290,6 +300,7 @@ impl Plugin for ShotFxPlugin {
             // The casings' knocks are sounds: before sfx plays them.
             .configure_sets(Update, ShotFxSet.before(nvf_play::sfx::SfxSet))
             .add_systems(Update, (preload, flash, draw_flying, casings, impacts, explosions).chain().in_set(ShotFxSet).after(nvf_play::PlaySet::Activation).run_if(resource_exists::<Combat>))
+            .add_systems(Update, ready_impacts.in_set(ShotFxSet).after(impacts).run_if(resource_exists::<Combat>))
             .add_systems(Update, temp_particles.in_set(ShotFxSet).after(flash).after(nvf_play::PlaySet::Scripts))
             .add_systems(Update, age_flashes.in_set(ShotFxSet).before(flash))
             .add_systems(Last, report);
@@ -525,6 +536,80 @@ fn preload(
     if let Some(p) = now {
         models_of(fx, p);
     }
+}
+
+/// The size an impact model is played at to make its pipelines ready: under a thousandth of
+/// a unit for the largest of them, where it covers no pixel [design].
+const UNSEEN_SCALE: f32 = 1e-6;
+
+/// Frames an unseen impact model is drawn for: its meshes and materials reach the GPU a
+/// frame or two after they are made, and its pipelines are asked for once they are there
+/// [design].
+const UNSEEN_FRAMES: u32 = 10;
+
+/// An impact model played unseen ([`ready_impacts`]) and the frames it has left.
+#[derive(Component)]
+struct Unseen(u32);
+
+/// Test aid `NVF_IMPACTS_READY=0`: no impact model is made ready ahead, as before #10406.
+struct ReadyOn(bool);
+
+impl Default for ReadyOn {
+    fn default() -> ReadyOn {
+        ReadyOn(std::env::var("NVF_IMPACTS_READY").as_deref() != Ok("0"))
+    }
+}
+
+/// The impact models of `weapon`, one for each material it can hit, that have not been asked
+/// for yet.
+fn impact_models(forms: &fnv_combat::fx::FxForms, weapon: FormId, asked: &mut HashSet<String>) -> Vec<String> {
+    let Some(set) = forms.weapons.get(&weapon).and_then(|w| forms.impact_sets.get(&w.impact_dataset?)) else { return Vec::new() };
+    set.iter().flatten().filter_map(|i| forms.impacts.get(i)?.model.clone()).filter(|m| asked.insert(fnv_actor::resolve::mesh_path(m))).collect()
+}
+
+/// Have the impact models of the weapons in use ready before their first hit (module notes):
+/// the player's when it comes to hand, another actor's when it is drawn. One model a frame.
+fn ready_impacts(
+    mut commands: Commands,
+    combat: Res<Combat>,
+    sfx: Option<Res<Sfx>>,
+    mut models: ModelCtx,
+    mut fx: ResMut<ShotFx>,
+    mut last: Local<Option<FormId>>,
+    drawn: Query<&HeldWeapon, Added<HeldWeapon>>,
+    root: Query<Entity, With<WorldRoot>>,
+    mut unseen: Query<(Entity, &mut Unseen)>,
+    on: Local<ReadyOn>,
+) {
+    for (e, mut u) in &mut unseen {
+        u.0 = u.0.saturating_sub(1);
+        if u.0 == 0 {
+            commands.entity(e).try_despawn();
+        }
+    }
+    if !on.0 {
+        return;
+    }
+    let (Some(sfx), Ok(root)) = (sfx, root.single()) else { return };
+    let fx = &mut *fx;
+    let own = combat.weapon.filter(|w| *last != Some(*w));
+    if own.is_some() {
+        *last = own;
+    }
+    for w in own.into_iter().chain(drawn.iter().map(|h| h.weapon)) {
+        fx.impacts_to_ready.extend(impact_models(&sfx.forms, w, &mut fx.impacts_asked));
+    }
+    let Some(model) = fx.impacts_to_ready.pop_front() else { return };
+    let Some(pm) = load(&mut models, fx, "impact", &model) else { return };
+    // A model with no clip stays for its record's duration, long enough to be seen.
+    let Some((rig, clip)) = pm.rig.as_ref().and_then(|r| Some((r, r.effect.as_ref()?))) else { return };
+    let (holder, _, shapes) = spawn_rig(&mut commands, root, &without_addons(&pm), rig, clip, Transform::from_scale(Vec3::splat(UNSEEN_SCALE)), &model, None);
+    // It stands at the world's origin, wherever the camera looks.
+    for e in shapes {
+        commands.entity(e).insert(NoFrustumCulling);
+    }
+    commands.entity(holder).insert(Unseen(UNSEEN_FRAMES));
+    fx.impacts_ready += 1;
 }
 
 /// Muzzle flashes: one for each shot fired, gone after their time.
@@ -1129,6 +1214,9 @@ fn report(mut exit: MessageReader<AppExit>, fx: Res<ShotFx>) {
             info!("shot fx: {} flames stood at the muzzle", fx.flames);
         }
         info!("shot fx: {} effect models played their own animation, {} explosion screen effects", fx.animated, fx.screen_effects);
+        if fx.impacts_ready > 0 {
+            info!("shot fx: {} impact models made ready before a hit", fx.impacts_ready);
+        }
         if fx.explosions > 0 {
             info!("shot fx: {} explosions turned to the ground under them, {} upright", fx.explosions_aligned, fx.explosions - fx.explosions_aligned - fx.explosions_placed_turned);
             if fx.explosions_placed_turned > 0 {
@@ -1164,6 +1252,30 @@ mod stump_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #10406: every impact model of a weapon is asked for once, whichever weapon names it.
+    #[test]
+    fn a_weapons_impact_models_are_asked_for_once() {
+        use fnv_combat::fx::{FxForms, Impact, WeaponFx};
+        let mut forms = FxForms::default();
+        let impact = |m: Option<&str>| Impact { model: m.map(str::to_string), ..Default::default() };
+        forms.impacts.insert(FormId(1), impact(Some("Effects\\Stone.nif")));
+        forms.impacts.insert(FormId(2), impact(Some("effects\\wood.nif")));
+        forms.impacts.insert(FormId(3), impact(None));
+        // Two materials share a model, another names it in other letters.
+        forms.impacts.insert(FormId(4), impact(Some("effects\\stone.nif")));
+        let mut set = [None; 12];
+        set[..5].copy_from_slice(&[Some(FormId(1)), Some(FormId(1)), Some(FormId(2)), Some(FormId(3)), Some(FormId(4))]);
+        forms.impact_sets.insert(FormId(10), set);
+        for w in [20, 21] {
+            forms.weapons.insert(FormId(w), WeaponFx { impact_dataset: Some(FormId(10)), ..Default::default() });
+        }
+        forms.weapons.insert(FormId(22), WeaponFx::default());
+        let mut asked = HashSet::new();
+        assert_eq!(impact_models(&forms, FormId(20), &mut asked), ["Effects\\Stone.nif", "effects\\wood.nif"]);
+        assert!(impact_models(&forms, FormId(21), &mut asked).is_empty());
+        assert!(impact_models(&forms, FormId(22), &mut asked).is_empty() && impact_models(&forms, FormId(99), &mut asked).is_empty());
+    }
 
     #[test]
     fn a_muzzle_flash_light_comes_up_and_goes_down_without_a_jump() {
