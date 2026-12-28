@@ -4203,11 +4203,15 @@ mod tests {
             commands.entity(e).insert(ChildOf(a.rig));
             a.shapes.push(e);
         }
+        let mut wrong: Vec<String> = Vec::new();
         for bounds in [None, Some(Aabb::from_min_max(Vec3::splat(-150.0), Vec3::splat(150.0)))] {
             let mut sky = crate::sky::SkyState::default();
             (sky.shadow_distance, sky.shadow_reach) = (4000.0, 1.0);
             let mut app = App::new();
-            app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
+            // Without a renderer some of Bevy's systems lack their resources: they are skipped.
+            // The ones meant here must run, or no shape is seen in the lists below.
+            app.set_error_handler(bevy::ecs::error::warn)
+                .add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
                 .init_asset::<Image>()
                 .add_plugins((bevy::mesh::MeshPlugin, bevy::camera::CameraPlugin, bevy::light::LightPlugin))
                 .insert_resource(sky)
@@ -4237,18 +4241,22 @@ mod tests {
                 }
                 app.update();
             }
-            let of = |e: &Entity| app.world().get::<Aabb>(*e).is_some();
-            assert!([wall, skinned, hat, body].iter().all(|e| of(e) == bounds.is_some()), "the case is the one meant");
+            let has = |e: Entity| app.world().get::<Aabb>(e).is_some();
+            assert!([wall, skinned, hat, body].iter().all(|&e| has(e) == bounds.is_some()), "the case is the one meant");
             assert!(app.world().get::<bevy::camera::visibility::NoFrustumCulling>(hat).is_some(), "marked by the screen");
             let (seen, attached) = (app.world().resource::<Seen>(), &app.world().resource::<Attach>().shapes);
-            assert!(seen.cache.contains(&wall), "the static shape is in the cache");
-            let moving: Vec<Entity> = [skinned, hat, body].into_iter().chain(attached.iter().copied()).collect();
-            let wrong: Vec<usize> = (0..moving.len()).filter(|&i| seen.cache.contains(&moving[i])).collect();
-            assert!(wrong.is_empty(), "bounds {}: moving shapes {wrong:?} of {} went into the cache", bounds.is_some(), moving.len());
-            for (name, e) in [("skinned", skinned), ("under a rig", hat), ("the body's", body), ("attached", attached[0])] {
-                assert!(seen.over.contains(&e), "{name}: drawn over the cache");
+            let case = if bounds.is_some() { "with bounds" } else { "without bounds" };
+            if !seen.cache.contains(&wall) {
+                wrong.push(format!("{case}: the static shape is not in the cache"));
+            }
+            for (name, shapes) in [("skinned", &[skinned][..]), ("under a rig", &[hat]), ("the body's", &[body]), ("attached by a script", attached)] {
+                let (cached, over) = (shapes.iter().filter(|e| seen.cache.contains(*e)).count(), shapes.iter().filter(|e| seen.over.contains(*e)).count());
+                if cached > 0 || over == 0 {
+                    wrong.push(format!("{case}, {name}: {cached} of {} in the cache, {over} drawn over it", shapes.len()));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
