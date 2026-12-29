@@ -496,7 +496,7 @@ struct WaterCellCache {
     rebuilds: usize,
 }
 
-/// Order-independent signature of `loaded`'s cell keys (cheap ~30 ns scan over loaded cells).
+/// Order-independent signature of `loaded`'s cell keys.
 fn loaded_sig(loaded: &HashMap<(i32, i32), Entity>) -> (usize, u64, u64) {
     let (mut xor, mut sum) = (0u64, 0u64);
     for &(x, y) in loaded.keys() {
