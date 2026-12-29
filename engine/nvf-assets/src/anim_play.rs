@@ -601,11 +601,15 @@ impl Playing {
         cycle_time(self.time, self.start, self.stop, self.cycle_type)
     }
 
-    /// Advance by `dt` seconds (unless `paused`) and pose the targets.
-    pub fn step(&mut self, dt: f32, paused: bool, transforms: &mut Query<&mut Transform>) {
+    /// Advance the clip clock by `dt` seconds (unless `paused`) without writing node transforms.
+    pub fn advance_time(&mut self, dt: f32, paused: bool) {
         if !paused {
             self.time += dt * self.frequency;
         }
+    }
+
+    /// Pose the clip's transform tracks at the current [`Self::time`].
+    pub fn apply_transforms(&self, transforms: &mut Query<&mut Transform>) {
         let t = self.sequence_time();
         let phase = if self.stop > self.start { (t - self.start) / (self.stop - self.start) } else { 0.0 };
         for (k, (e, track)) in self.tracks.iter().enumerate() {
@@ -641,6 +645,12 @@ impl Playing {
             }
             tr.set_if_neq(posed);
         }
+    }
+
+    /// Advance by `dt` seconds (unless `paused`) and pose the targets.
+    pub fn step(&mut self, dt: f32, paused: bool, transforms: &mut Query<&mut Transform>) {
+        self.advance_time(dt, paused);
+        self.apply_transforms(transforms);
     }
 }
 

@@ -567,6 +567,133 @@ pub struct Locomotion {
     /// in `step_body`. A local person waits for the fade to end to avoid dropping
     /// the old set's pose (half crouched, say) in one frame [design, #3670].
     pub set_off_across_sets: bool,
+    /// Visibility and distance pose-sampling LOD state ([`PoseLod`]).
+    pose_lod: PoseLod,
+}
+
+/// [design] Distances (game/Bevy units; 1 m ≈ 70 units) and bone-sampling intervals for animation LOD.
+/// Clip clocks and layers still advance every frame so audio, scripts and combat stay in sync;
+/// only bone spline sampling and `Transform` writes are throttled when distant or off-screen.
+const POSE_NEAR_DIST: f32 = 1_500.0;
+const POSE_MID_DIST: f32 = 3_500.0;
+const POSE_CLOSE_OFFSCREEN_DIST: f32 = 600.0;
+const POSE_MID_INTERVAL: f32 = 1.0 / 30.0;
+const POSE_FAR_INTERVAL: f32 = 1.0 / 15.0;
+const POSE_OFFSCREEN_INTERVAL: f32 = 0.25;
+
+/// [design] Per-entity visibility/distance pose cadence tracker shared by actor locomotion and ambient
+/// world prop animations.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PoseLod {
+    /// Whether this entity has been posed at least once (avoids leaving spawned rigs in bind pose).
+    posed: bool,
+    /// Whether any mesh in the entity's subtree was visible on the previous frame.
+    was_visible: bool,
+    /// Accumulated time since the last pose (seeded deterministically per entity to stagger wakes).
+    accum: f32,
+    /// Previous frame's throttle interval (`0.0` when posing every frame), so entering a throttled
+    /// tier from full rate re-staggers entities that went off-screen together.
+    last_interval: f32,
+}
+
+impl PoseLod {
+    fn phase(entity: Entity) -> f32 {
+        ((entity.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32) / ((1u32 << 24) as f32)
+    }
+
+    fn interval_for(visible: bool, dist: f32) -> f32 {
+        if visible {
+            if dist <= POSE_NEAR_DIST {
+                0.0
+            } else if dist <= POSE_MID_DIST {
+                POSE_MID_INTERVAL
+            } else {
+                POSE_FAR_INTERVAL
+            }
+        } else if dist <= POSE_CLOSE_OFFSCREEN_DIST {
+            POSE_MID_INTERVAL
+        } else {
+            POSE_OFFSCREEN_INTERVAL
+        }
+    }
+
+    /// Decide whether to sample and write bone/node transforms this frame.
+    ///
+    /// `obs` is `Some((visible, dist))` when a world camera and mesh visibility information exist,
+    /// or `None` when headless/in unit tests or before meshes are attached (never throttled).
+    pub(crate) fn should_pose(&mut self, entity: Entity, dt: f32, obs: Option<(bool, f32)>, force: bool) -> bool {
+        let Some((visible, dist)) = obs else {
+            self.posed = true;
+            self.was_visible = true;
+            self.accum = 0.0;
+            self.last_interval = 0.0;
+            return true;
+        };
+        let became_visible = visible && !self.was_visible;
+        self.was_visible = visible;
+        let interval = Self::interval_for(visible, dist);
+        if !self.posed {
+            self.posed = true;
+            self.last_interval = interval;
+            self.accum = if interval > 0.0 { Self::phase(entity) * interval } else { 0.0 };
+            return true;
+        }
+        if became_visible || force || interval <= 0.0 {
+            self.accum = 0.0;
+            self.last_interval = 0.0;
+            return true;
+        }
+        if self.last_interval <= 0.0 {
+            self.accum = Self::phase(entity) * interval;
+        }
+        self.last_interval = interval;
+        self.accum += dt.max(0.0);
+        if self.accum >= interval {
+            self.accum = (self.accum - interval).min(interval * 0.5);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// [design] Distance multiplier from camera vertical FOV so aiming down sights / sniper scopes keeps
+/// magnified distant targets animating at full framerate (1.0 at normal >=70° vertical FOV).
+pub(crate) fn fov_distance_scale(proj: Option<&Projection>) -> f32 {
+    const DEFAULT_HALF_TAN: f32 = 0.700_207_54; // tan(35°)
+    match proj {
+        Some(Projection::Perspective(p)) if p.fov > 0.0 => ((p.fov * 0.5).tan() / DEFAULT_HALF_TAN).clamp(0.15, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// Whether any `Mesh3d` on `root` or its descendants is visible to any camera or shadow cascade.
+/// Returns `None` when the subtree contains no `Mesh3d` entities (e.g. headless test rigs).
+pub(crate) fn subtree_visible(
+    root: Entity,
+    inherited: Option<&InheritedVisibility>,
+    children: &Query<&Children>,
+    mesh_vis: &Query<&ViewVisibility, With<Mesh3d>>,
+) -> Option<bool> {
+    if inherited.is_some_and(|v| !v.get()) {
+        return Some(false);
+    }
+    let mut saw_mesh = false;
+    if let Ok(vis) = mesh_vis.get(root) {
+        if vis.get() {
+            return Some(true);
+        }
+        saw_mesh = true;
+    }
+    for desc in children.iter_descendants(root) {
+        if let Ok(vis) = mesh_vis.get(desc) {
+            if vis.get() {
+                return Some(true);
+            }
+            saw_mesh = true;
+        }
+    }
+    saw_mesh.then_some(false)
 }
 
 /// [design, #2352] The creature set's pose-only idle below movement, stance, aim,
@@ -628,7 +755,7 @@ impl Locomotion {
     pub fn new(set: Arc<ClipSet>, phase: f32) -> Locomotion {
         let mut blend = Blend::new(Move::Idle, phase);
         blend.set_off_at_once = true;
-        Locomotion { stand: set.clone(), set, blend, prev_set: None, velocity: [0.0; 2], turn: 0.0, script_rate: 1.0, hold: false, sneak: None, hurt: None, hurt_alert: None, sneaking: false, limping: false, swim: None, swimming: false, alert: None, alerted: false, pace: 1.0, gait_speed: 0.0, in_air: false, jump: Default::default(), armed: None, armed_on: false, armed_logged: Vec::new(), idle_under: false, under: Under::default(), clipless_logged: 0, baseless_logged: false, bed_fade: false, set_off_across_sets: false }
+        Locomotion { stand: set.clone(), set, blend, prev_set: None, velocity: [0.0; 2], turn: 0.0, script_rate: 1.0, hold: false, sneak: None, hurt: None, hurt_alert: None, sneaking: false, limping: false, swim: None, swimming: false, alert: None, alerted: false, pace: 1.0, gait_speed: 0.0, in_air: false, jump: Default::default(), armed: None, armed_on: false, armed_logged: Vec::new(), idle_under: false, under: Under::default(), clipless_logged: 0, baseless_logged: false, bed_fade: false, set_off_across_sets: false, pose_lod: PoseLod::default() }
     }
 
     /// The standing set now (kNVSE's SetActorAnimationPath swaps it, anim_paths.rs).
@@ -1165,6 +1292,9 @@ pub struct ActorAnimCost {
     pub dead_tracks: u64,
     /// Frames in which a creature's blow showed on its head and neck only, over its run.
     pub head_blow_frames: u64,
+    /// Frames in which an alive actor's clip state advanced but bone sampling was skipped by
+    /// visibility/distance LOD ([`PoseLod`]), summed over actors.
+    pub throttled_frames: u64,
     pub peak: usize,
 }
 
@@ -1183,6 +1313,7 @@ type ActorAnimParts = (
     Option<&'static crate::talk_clips::TalkClip>,
     Option<&'static crate::limbs::ActorRig>,
     Has<crate::coop::Remote>,
+    (Entity, Option<&'static GlobalTransform>, Option<&'static InheritedVisibility>),
 );
 
 /// Actors posed in one task of [`drive`] on the compute pool.
@@ -1195,26 +1326,49 @@ const DRIVE_CHUNK: usize = 8;
 /// actors at once: that reads and writes only the actor's own components. The bones'
 /// transforms are written afterwards, one actor after another in the query's order, so
 /// the frame's poses do not depend on the threads (issue #1799).
+#[allow(clippy::too_many_arguments)]
 pub fn drive(
     time: Res<Time>,
     mut actors: Query<ActorAnimParts>,
     mut transforms: Query<&mut Transform>,
     mut cost: ResMut<ActorAnimCost>,
     kill_cam: Option<Res<nvf_play_photo::kill_cam::KillCam>>,
+    cameras: Query<(&GlobalTransform, Option<&Projection>), crate::fly::WorldCamera>,
+    children: Query<&Children>,
+    mesh_vis: Query<&ViewVisibility, With<Mesh3d>>,
 ) {
     let t0 = std::time::Instant::now();
     let (dt, now) = (time.delta_secs(), time.elapsed_secs());
     let target_scale = kill_cam.as_deref().and_then(nvf_play_photo::kill_cam::KillCam::target_scale).map(|(id, s)| (id.0, s));
+    let cam_views: Vec<(Vec3, f32)> = cameras.iter().map(|(g, p)| (g.translation(), fov_distance_scale(p))).collect();
     let mut items: Vec<_> = actors.iter_mut().collect();
-    // A dead actor's pose stands only while nothing else wrote its bones
-    // (`BlendPlayer::pose_held`): asked here, before anything is written.
-    let written: Vec<bool> = items.iter().map(|it| it.3.is_some() && it.1.written_since(&mut transforms)).collect();
-    let mut jobs: Vec<(_, bool)> = items.iter_mut().zip(written).collect();
-    let one_chunk = |chunk: &mut [(&mut ActorAnimItem, bool)]| {
+    type ActorPrepass = (bool, Option<(bool, f32)>);
+    // Per-actor pre-pass inputs collected on the main thread (reads ECS queries not touched by
+    // the compute pool): whether a dead actor's bones were overwritten, and visibility/distance
+    // observation for pose LOD.
+    let meta: Vec<ActorPrepass> = items
+        .iter()
+        .map(|it| {
+            let written = it.3.is_some() && it.1.written_since(&mut transforms);
+            let obs = if cam_views.is_empty() || it.3.is_some() {
+                None
+            } else {
+                let (entity, global, inherited) = it.13;
+                global.and_then(|g| {
+                    let pos = g.translation();
+                    let dist = cam_views.iter().map(|(c, scale)| c.distance(pos) * *scale).fold(f32::INFINITY, f32::min);
+                    subtree_visible(entity, inherited, &children, &mesh_vis).map(|vis| (vis, dist))
+                })
+            };
+            (written, obs)
+        })
+        .collect();
+    let mut jobs: Vec<(_, ActorPrepass)> = items.iter_mut().zip(meta).collect();
+    let one_chunk = |chunk: &mut [(&mut ActorAnimItem, ActorPrepass)]| {
         let mut c = ActorAnimCost::default();
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
-        for (item, written) in chunk.iter_mut() {
-            drive_one(item, *written, dt, now, target_scale, &mut scratch, &mut out, &mut c);
+        for (item, (written, obs)) in chunk.iter_mut() {
+            drive_one(item, *written, *obs, dt, now, target_scale, &mut scratch, &mut out, &mut c);
         }
         (c, out)
     };
@@ -1241,9 +1395,10 @@ type ActorAnimItem<'w, 's> = bevy::ecs::query::QueryItem<'w, 's, ActorAnimParts>
 /// `out` (written by the caller); `written` is [`BlendPlayer::written_since`] for a dead
 /// one. Only the actor's own components are touched.
 #[allow(clippy::too_many_arguments)]
-fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32, target_scale: Option<(u32, f32)>, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
-    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, rig, remote) = item;
-    let (flinch, seated, idle, name, talk, rig) = (*flinch, *seated, *idle, *name, *talk, *rig);
+fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, obs: Option<(bool, f32)>, dt: f32, now: f32, target_scale: Option<(u32, f32)>, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
+    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, rig, remote, (entity, _, _)) = item;
+    let (flinch, seated, idle, name, talk, rig, entity) = (*flinch, *seated, *idle, *name, *talk, *rig, *entity);
+    let kill_cam_target = matches!((target_scale, rig), (Some((target, _)), Some(rig)) if rig.reference == target);
     let dt = match (target_scale, rig) {
         (Some((target, scale)), Some(rig)) if rig.reference == target => dt * scale,
         _ => dt,
@@ -1305,8 +1460,14 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         if let Some(i) = idle {
             i.layers(player);
         }
-        cost.tracks += player.sample_into(scratch, out) as u64;
-        cost.actor_frames += 1;
+        let visible = obs.is_none_or(|(v, _)| v);
+        let force = lo.hold || kill_cam_target || (visible && !player.script_layers.is_empty());
+        if lo.pose_lod.should_pose(entity, dt, obs, force) {
+            cost.tracks += player.sample_into(scratch, out) as u64;
+            cost.actor_frames += 1;
+        } else {
+            cost.throttled_frames += 1;
+        }
         return;
     }
     if !lo.hold {
@@ -1396,13 +1557,19 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         t.layers(player);
     }
     player.pose_only = lo.under_layer(player);
-    let under = player.pose_only.as_ref().is_some_and(|l| l.weight > 0.0);
-    cost.under_frames += u64::from(under);
-    let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
-    cost.layer_frames += layers;
-    cost.blend_frames += u64::from(layers > 1);
-    cost.tracks += player.sample_into(scratch, out) as u64;
-    cost.actor_frames += 1;
+    let visible = obs.is_none_or(|(v, _)| v);
+    let force = lo.hold || kill_cam_target || (visible && (!player.script_layers.is_empty() || flinch.is_some()));
+    if lo.pose_lod.should_pose(entity, dt, obs, force) {
+        let under = player.pose_only.as_ref().is_some_and(|l| l.weight > 0.0);
+        cost.under_frames += u64::from(under);
+        let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
+        cost.layer_frames += layers;
+        cost.blend_frames += u64::from(layers > 1);
+        cost.tracks += player.sample_into(scratch, out) as u64;
+        cost.actor_frames += 1;
+    } else {
+        cost.throttled_frames += 1;
+    }
 }
 
 impl ActorAnimCost {
@@ -1423,6 +1590,7 @@ impl ActorAnimCost {
         self.finished_sampled_frames += o.finished_sampled_frames;
         self.dead_tracks += o.dead_tracks;
         self.head_blow_frames += o.head_blow_frames;
+        self.throttled_frames += o.throttled_frames;
     }
 }
 
@@ -2797,5 +2965,78 @@ mod tests {
         assert_eq!(set.clips[&Move::Backward].path, "meshes\\x\\mtBackward_b.KF");
         assert_eq!(set.clips[&Move::Right].path, "meshes\\y\\mtRight v2.kf");
         assert_eq!(set.clips.len(), 3);
+    }
+
+    #[test]
+    fn pose_lod_poses_first_frame_and_throttles_offscreen_and_distant() {
+        let mut world = World::new();
+        let e = world.spawn_empty().id();
+        let mut lod = PoseLod::default();
+
+        // First frame always poses, even when offscreen and far (never leaves rig in bind pose).
+        assert!(lod.should_pose(e, 0.01, Some((false, 4000.0)), false));
+
+        // Subsequent 100 Hz frames offscreen and far pose at ~4 Hz (every 0.25 s), not every frame.
+        let mut posed = 0usize;
+        for _ in 0..100 {
+            if lod.should_pose(e, 0.01, Some((false, 4000.0)), false) {
+                posed += 1;
+            }
+        }
+        assert!((3..=5).contains(&posed), "expected ~4 poses over 1.0 s offscreen, got {posed}");
+
+        // Becoming visible poses immediately on that frame (no stale pose pop-in).
+        assert!(lod.should_pose(e, 0.001, Some((true, 4000.0)), false));
+
+        // Visible and near poses every single frame.
+        for _ in 0..10 {
+            assert!(lod.should_pose(e, 0.01, Some((true, 500.0)), false));
+        }
+
+        // Visible and mid-range (2500 units) poses at ~30 Hz.
+        let mut mid_posed = 0usize;
+        for _ in 0..100 {
+            if lod.should_pose(e, 0.01, Some((true, 2500.0)), false) {
+                mid_posed += 1;
+            }
+        }
+        assert!((28..=32).contains(&mid_posed), "expected ~30 poses over 1.0 s at mid distance, got {mid_posed}");
+
+        // Headless / test mode (obs == None) never throttles.
+        assert!(lod.should_pose(e, 0.0, None, false));
+    }
+
+    #[test]
+    fn pose_lod_staggers_entities_leaving_full_rate_together() {
+        let mut world = World::new();
+        let entities: Vec<Entity> = (0..32).map(|_| world.spawn_empty().id()).collect();
+        let mut lods = vec![PoseLod::default(); entities.len()];
+
+        // All start visible and near (full rate).
+        for (e, lod) in entities.iter().zip(&mut lods) {
+            assert!(lod.should_pose(*e, 0.01, Some((true, 300.0)), false));
+        }
+
+        // All go offscreen on the same frame (e.g. camera turns 180°): wakes should spread across frames.
+        let mut max_per_frame = 0usize;
+        for _ in 0..30 {
+            let mut count = 0usize;
+            for (e, lod) in entities.iter().zip(&mut lods) {
+                if lod.should_pose(*e, 0.01, Some((false, 2000.0)), false) {
+                    count += 1;
+                }
+            }
+            max_per_frame = max_per_frame.max(count);
+        }
+        assert!(max_per_frame < entities.len() / 2, "expected staggered offscreen wakes, got peak {max_per_frame} of {}", entities.len());
+    }
+
+    #[test]
+    fn fov_distance_scale_shrinks_effective_distance_when_zoomed() {
+        let normal = Projection::Perspective(PerspectiveProjection { fov: 70.0_f32.to_radians(), ..default() });
+        let scoped = Projection::Perspective(PerspectiveProjection { fov: 15.0_f32.to_radians(), ..default() });
+        assert!((fov_distance_scale(Some(&normal)) - 1.0).abs() < 1e-3);
+        assert!(fov_distance_scale(Some(&scoped)) < 0.25);
+        assert_eq!(fov_distance_scale(None), 1.0);
     }
 }

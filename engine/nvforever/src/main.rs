@@ -2762,6 +2762,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);
                     info!("actor moves without a clip: {} actor frames moving with no movement clip showing; {} actor frames of a creature's blow on its head and neck over its run", c.clipless_frames, c.head_blow_frames);
                     info!("actor walks taken up again: {} walks stopped for a moment went on in their step", c.walks_taken_up);
+                    if c.throttled_frames > 0 {
+                        info!("actor pose LOD: {} actor frames skipped bone sampling (distant or off-screen)", c.throttled_frames);
+                    }
                 }
                 if c.held_frames + c.dead_tracks > 0 {
                     info!(
@@ -3731,17 +3734,62 @@ struct AnimCost {
     switched: u64,
 }
 
+type PlayingAnimItem<'a> = (
+    Entity,
+    &'a mut nvf_assets::anim_play::Playing,
+    Option<&'a GlobalTransform>,
+    Option<&'a InheritedVisibility>,
+    Has<activators::ActivatorRig>,
+    Has<object_anims::GroupRig>,
+);
+
+#[allow(clippy::too_many_arguments)]
 fn advance_animations(
     time: Res<Time>,
     // A full-detail ring copy's idle stays still while its cell is hidden (full_detail.rs).
-    playing: Query<&mut nvf_assets::anim_play::Playing, Without<full_detail::RingDormant>>,
-    transforms: Query<&mut Transform>,
-    visibility: Query<&mut Visibility>,
+    mut playing: Query<PlayingAnimItem<'_>, Without<full_detail::RingDormant>>,
+    mut transforms: Query<&mut Transform>,
+    mut visibility: Query<&mut Visibility>,
+    cameras: Query<(&GlobalTransform, Option<&Projection>), fly::WorldCamera>,
+    children: Query<&Children>,
+    mesh_vis: Query<&ViewVisibility, With<Mesh3d>>,
+    mut lods: Local<bevy::ecs::entity::EntityHashMap<locomotion::PoseLod>>,
     mut cost: ResMut<AnimCost>,
 ) {
     let t0 = std::time::Instant::now();
-    let n = playing.iter().len();
-    cost.switched += nvf_assets::anim_play::advance_instances(time, playing, transforms, visibility) as u64;
+    let dt = time.delta_secs();
+    let cam_views: Vec<(Vec3, f32)> = cameras.iter().map(|(g, p)| (g.translation(), locomotion::fov_distance_scale(p))).collect();
+    let mut n = 0usize;
+    let mut switched = 0usize;
+    for (entity, mut p, global, inherited, is_activator, is_group) in &mut playing {
+        n += 1;
+        let held = p.held;
+        p.advance_time(dt, held);
+        let node_switched = if !p.shows.is_empty() { p.show(&mut visibility) } else { 0 };
+        switched += node_switched;
+        if p.tracks.is_empty() && p.free.is_empty() {
+            continue;
+        }
+        let non_looping_free = p.free.iter().any(|(_, _, c)| c.cycle_type != 0);
+        let pose = if is_activator || is_group || held || p.cycle_type != 0 || non_looping_free || cam_views.is_empty() {
+            true
+        } else if let Some(obs) = global.and_then(|g| {
+            let pos = g.translation();
+            let dist = cam_views.iter().map(|(c, scale)| c.distance(pos) * *scale).fold(f32::INFINITY, f32::min);
+            locomotion::subtree_visible(entity, inherited, &children, &mesh_vis).map(|vis| (vis, dist))
+        }) {
+            lods.entry(entity).or_default().should_pose(entity, dt, Some(obs), node_switched > 0)
+        } else {
+            true
+        };
+        if pose {
+            p.apply_transforms(&mut transforms);
+        }
+    }
+    if lods.len() > n.saturating_mul(2) + 64 {
+        lods.retain(|e, _| playing.contains(*e));
+    }
+    cost.switched += switched as u64;
     cost.total += t0.elapsed();
     cost.frames += 1;
     cost.clip_frames += n as u64;
